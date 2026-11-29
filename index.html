@@ -15651,7 +15651,7 @@ try{(function(){
       if(v.readyState>=2&&v.currentTime!==lastVT&&H.hl){
         lastVT=v.currentTime;if(v.videoWidth)H.asp=v.videoWidth/v.videoHeight;
         const r=H.hl.detectForVideo(v,performance.now()),hands=(r&&r.landmarks)||[];
-        drawLandmarks(hands);step(hands,performance.now()/1000);
+       drawLandmarks(hands);if(!(window.V45&&V45.onHands&&V45.onHands(hands,H.asp)))step(hands,performance.now()/1000);
       }
     }catch(e){console.error('PACK 44 loop',e);if(++errN>20){stop();addMsg('bot','<div class="cap">Hand tracking stopped after repeated errors: '+esc2(e.message||e)+'</div>');return}}
     requestAnimationFrame(loop);
@@ -15714,7 +15714,7 @@ try{(function(){
     try{if(s.length<300&&await chat44(s))return true}catch(e){console.error('PACK 44',e);botSay('⚠ '+(e.message||e),{silent:true});return true}
     return _route44(t);
   };
-  window.V44={version:44,start,stop,opts:OPT,state:ST,modelAt,visibleModel,kindOf,animExplode,jumpExplode,toggleFs,canExplode,analyze,step};
+ window.V44={version:44,start,stop,hand:H,opts:OPT,state:ST,hint,modelAt,visibleModel,kindOf,animExplode,jumpExplode,curExplode,toggleFs,canExplode,analyze,step,toggleXray,toggleSection,toggleSpin,stepModel,playModel,resetModel,nextTab,zoomBy,clickAt};
   console.log('PACK 44 loaded: Hand Control Pro');
 })()}catch(e){console.error('PACK 44 failed:',e)}
 /* ================= END PACK 44 ================= */
