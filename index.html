@@ -15718,6 +15718,418 @@ try{(function(){
   console.log('PACK 44 loaded: Hand Control Pro');
 })()}catch(e){console.error('PACK 44 failed:',e)}
 /* ================= END PACK 44 ================= */
+/* ================= PACK 44: Real AR placement + Scan to model (experimental) ================= */
+/* Paste AFTER Pack 39 (it patches the Spatial Engine's AR button), before the closing script tag. Free, nothing is uploaded.                         */
+/*  AR: on any Spatial Engine model say "show it in AR" / "put it on my desk" or press AR. Pick a real-world size, see what your device supports,   */
+/*      and fall back to a live camera overlay when AR is not available. Say "can my phone do AR" for a device check.                              */
+/*  Scan: say "scan an object", "turn a photo into a 3D model", "make a 3D model from photos". One photo makes an inflated relief; 8 to 24 photos   */
+/*      taken around a turntable carve a rough solid (silhouette method). It is approximate: no hollows, no fine detail.                          */
+try{(function(){
+  if(window.__pack44)return;window.__pack44=1;
+  const TAU=Math.PI*2,DEG=Math.PI/180;
+  const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const nf=(v,d)=>{if(!isFinite(v))return '–';d=d==null?4:d;const a=Math.abs(v);if(a!==0&&(a>=1e7||a<1e-4))return v.toExponential(Math.max(0,d-1));return String(+v.toPrecision(d))};
+  const TT=()=>window.V35&&window.V35.TTS;
+  const say=(t,force)=>{try{const T=TT();if(T&&(force||T.on))return T.say(t,{force:!!force,max:400})}catch(e){}return Promise.resolve()};
+  const done44=()=>{try{$$('#log .typing').forEach(x=>x.remove())}catch(e){}};
+  const V39=()=>window.V39;
+  const st=document.createElement('style');st.textContent=`
+  #v44ar,#v44ov{position:fixed;inset:0;z-index:99999;background:#05060a;display:flex;flex-direction:column;color:#e8eefc;font:13px/1.4 system-ui,sans-serif}
+  #v44ar .bar,#v44ov .bar{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px}
+  #v44ar .d{padding:0 14px;color:#a9bcdc;font-size:12px}#v44ar .d b{color:#fff}#v44ar .ok{color:#7bd88f}#v44ar .no{color:#ffb74d}
+  #v44ar .row{display:flex;flex-wrap:wrap;gap:6px;padding:6px 14px;align-items:center}
+  #v44ar select{background:#121a2a;color:#e8eefc;border:1px solid #33446a;border-radius:8px;padding:5px 8px}
+  #v44arh{flex:1;min-height:0;position:relative}#v44arh model-viewer{width:100%;height:100%;background:transparent}
+  #v44ar button.arb{background:#4fc3f7;color:#04121c;border:0;border-radius:22px;padding:10px 18px;font-size:15px;font-weight:700;position:absolute;right:14px;bottom:14px}
+  #v44ov video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}#v44ov canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+  #v44ov .bar{position:relative;z-index:2;background:linear-gradient(#000a,#0000)}#v44ov .hint{position:absolute;left:0;right:0;bottom:14px;text-align:center;z-index:2;text-shadow:0 1px 4px #000;pointer-events:none;padding:0 14px}
+  .v44 button.sm{padding:5px 10px;font-size:12px}`;
+  document.head.appendChild(st);
+  const dlBytes=(bytes,name,mime)=>{try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes],{type:mime||'application/octet-stream'}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},600);return true}catch(e){return false}};
+
+  /* =====================================================================
+     Part A: AR
+     ===================================================================== */
+  function scaleMesh(m,maxDim){
+    let mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];for(let i=0;i<m.pos.length;i+=3)for(let k=0;k<3;k++){mn[k]=Math.min(mn[k],m.pos[i+k]);mx[k]=Math.max(mx[k],m.pos[i+k])}
+    const size=Math.max(mx[0]-mn[0],mx[1]-mn[1],mx[2]-mn[2])||1,s=maxDim/size,cx=(mn[0]+mx[0])/2,cy=(mn[1]+mx[1])/2,pos=new Array(m.pos.length);
+    for(let i=0;i<m.pos.length;i+=3){pos[i]=(m.pos[i]-cx)*s;pos[i+1]=(m.pos[i+1]-cy)*s;pos[i+2]=(m.pos[i+2]-mn[2])*s}
+    return Object.assign({},m,{pos,scale:s,size:[(mx[0]-mn[0])*s,(mx[1]-mn[1])*s,(mx[2]-mn[2])*s]});
+  }
+  function glbAt(C,cm){
+    const v=V39();if(!v||!v.meshOf||!v.buildGLB)throw new Error('The Spatial Engine (Pack 39) is needed for AR.');
+    const m0=v.meshOf(C);if(!m0.idx.length)throw new Error('There is nothing to place yet.');
+    const m=scaleMesh(m0,cm/100);return {bytes:v.buildGLB(m),mesh:m,size:m.size};
+  }
+  const UA=()=>navigator.userAgent||'';
+  const isIOS=()=>/iPad|iPhone|iPod/.test(UA())||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  const isAndroid=()=>/Android/i.test(UA());
+  async function diag(){
+    const d={ios:isIOS(),android:isAndroid(),secure:!!window.isSecureContext,xr:false,quickLook:false,camera:!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia),touch:(navigator.maxTouchPoints||0)>0};
+    try{d.xr=!!(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar'))}catch(e){}
+    try{d.quickLook=document.createElement('a').relList.supports('ar')}catch(e){}
+    d.route=d.xr?'webxr':(d.ios&&d.quickLook?'quick-look':(d.android?'scene-viewer':'none'));
+    return d;
+  }
+  function diagHTML(d){
+    const L=[];
+    L.push([d.secure,'Secure page (https): '+(d.secure?'yes':'NO. AR and the camera need https or localhost, so GitHub Pages is fine but a plain http page is not')]);
+    if(d.xr)L.push([true,'<b>In-browser AR (WebXR) is available.</b> Tap “Place on my desk”, point at a flat surface, move the phone slowly, then tap to place.']);
+    else if(d.ios&&d.quickLook)L.push([true,'<b>iPhone/iPad AR Quick Look is available.</b> Open this page in Safari, tap “Place on my desk”, and Apple’s viewer opens the model on your table.']);
+    else if(d.ios)L.push([false,'iOS detected but this browser does not offer AR Quick Look. Open the page in Safari.']);
+    else if(d.android)L.push([false,'<b>Android detected, but the browser does not report in-browser AR.</b> Use Chrome, update Google Play Services for AR (ARCore), and make sure your phone is on the ARCore supported list. Google’s Scene Viewer cannot open a model that only exists inside this page, so if the AR button is missing, use “Camera overlay” below.']);
+    else L.push([false,'This looks like a desktop browser, which has no AR. Open this page on a phone, or use “Camera overlay” to preview the model over your webcam, or download the .glb and open it on your phone.']);
+    L.push([d.camera,'Camera access for the overlay: '+(d.camera?'available':'not available here')]);
+    return L.map(x=>'<div class="'+(x[0]?'ok':'no')+'">'+(x[0]?'✓ ':'• ')+x[1]+'</div>').join('');
+  }
+  function ensureMV(){
+    if(window.customElements&&customElements.get('model-viewer'))return Promise.resolve();
+    return new Promise((res,rej)=>{
+      const s=document.createElement('script');s.type='module';s.src='https://cdn.jsdelivr.net/npm/@google/model-viewer@3.5.0/dist/model-viewer.min.js';
+      const to=setTimeout(()=>rej(new Error('timed out downloading the AR viewer')),15000);
+      s.onload=()=>{customElements.whenDefined('model-viewer').then(()=>{clearTimeout(to);res()})};
+      s.onerror=()=>{clearTimeout(to);rej(new Error('the AR viewer could not be downloaded (offline, or cdn.jsdelivr.net is blocked)'))};
+      document.head.appendChild(s);
+    });
+  }
+  async function openAR(C){
+    try{
+      const old=document.getElementById('v44ar');if(old)old.remove();
+      let cm=30,cur=glbAt(C,cm),url=URL.createObjectURL(new Blob([cur.bytes],{type:'model/gltf-binary'}));
+      const ov=document.createElement('div');ov.id='v44ar';
+      ov.innerHTML='<div class="bar"><b>'+esc2(C.gen.title)+' in AR</b><button class="ghost sm" data-a="x">Close</button></div><div class="d" data-r="d">Checking your device…</div>'
+        +'<div class="row"><label>Real-world size <select data-r="sz"><option value="10">10 cm</option><option value="20">20 cm</option><option value="30" selected>30 cm</option><option value="50">50 cm</option><option value="100">1 m</option><option value="200">2 m</option></select></label><span class="d" data-r="dim"></span></div>'
+        +'<div id="v44arh"></div><div class="row"><button class="ghost sm" data-a="dl">⬇ Download .glb</button><button class="ghost sm" data-a="ov">📷 Camera overlay (no AR needed)</button><button class="ghost sm" data-a="re">↻ Re-check</button></div><div class="d" data-r="st"></div>';
+      document.body.appendChild(ov);
+      const Q=s=>ov.querySelector('[data-r='+s+']');
+      const dims=()=>{Q('dim').textContent='→ '+cur.size.map(v=>nf(v*100,3)).join(' × ')+' cm (width × depth × height)'};dims();
+      const run=async()=>{const d=await diag();Q('d').innerHTML=diagHTML(d);return d};
+      const d0=await run();
+      const close=()=>{ov.remove();try{URL.revokeObjectURL(url)}catch(e){}};
+      ov.onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a;
+        if(a==='x')close();
+        if(a==='dl')dlBytes(cur.bytes,(C.gen.title||'model').replace(/[^a-z0-9]+/gi,'_')+'_'+cm+'cm.glb','model/gltf-binary');
+        if(a==='ov'){close();openOverlay(C)}
+        if(a==='re')run()};
+      let mv=null;
+      Q('sz').onchange=()=>{cm=+Q('sz').value;cur=glbAt(C,cm);const u2=URL.createObjectURL(new Blob([cur.bytes],{type:'model/gltf-binary'}));if(mv)mv.setAttribute('src',u2);try{URL.revokeObjectURL(url)}catch(e){}url=u2;dims()};
+      try{
+        Q('st').textContent='Loading the AR viewer…';await ensureMV();
+        mv=document.createElement('model-viewer');
+        [['src',url],['ar',''],['ar-modes','webxr scene-viewer quick-look'],['ar-scale','fixed'],['ar-placement','floor'],['camera-controls',''],['auto-rotate',''],['shadow-intensity','1'],['shadow-softness','.8'],['environment-image','neutral'],['xr-environment',''],['alt',C.gen.title]].forEach(a=>mv.setAttribute(a[0],a[1]));
+        const b=document.createElement('button');b.slot='ar-button';b.className='arb';b.textContent='👋 Place on my desk';mv.appendChild(b);
+        ov.querySelector('#v44arh').appendChild(mv);
+        const upd=()=>{Q('st').innerHTML=mv.canActivateAR?'<span class="ok">✓ AR can start on this device. Tap “Place on my desk”.</span>':'<span class="no">The viewer loaded, but this device cannot start AR from it. You can still orbit the model here, use the camera overlay, or download the .glb.</span>'};
+        mv.addEventListener('load',()=>setTimeout(upd,300));mv.addEventListener('ar-status',e=>{if(e.detail&&e.detail.status==='failed')Q('st').innerHTML='<span class="no">AR failed to start. Check camera permission and that Google Play Services for AR (Android) is installed.</span>'});
+        mv.addEventListener('error',()=>{Q('st').innerHTML='<span class="no">The 3D viewer could not read the model.</span>'});
+      }catch(e){Q('st').innerHTML='<span class="no">Could not start the AR viewer: '+esc2(e.message)+'. The camera overlay and .glb download still work.</span>'}
+      return ov;
+    }catch(e){try{C.Q('.cap').innerHTML='<span class="bad">'+esc2(e.message)+'</span>'}catch(x){}}
+  }
+
+  /* ---------- camera overlay: the model drawn over the live camera, drag to move, pinch to resize and turn ---------- */
+  async function openOverlay(C,opts){
+    opts=opts||{};
+    const old=document.getElementById('v44ov');if(old)old.remove();
+    const v=V39(),m0=v.meshOf(C);if(!m0.idx.length){throw new Error('There is nothing to place yet.')}
+    const m=scaleMesh(m0,1),P=m.pos,N=m.nrm,I=m.idx,Cl=m.col,nT=I.length/3;
+    const ov=document.createElement('div');ov.id='v44ov';
+    ov.innerHTML='<video playsinline muted autoplay></video><canvas></canvas><div class="bar"><button class="ghost sm" data-a="x">Close</button><b>Camera overlay</b><span><button class="ghost sm" data-a="shot">📸 Save photo</button> <button class="ghost sm" data-a="re">⟲ Reset</button></span></div><div class="hint" data-r="h">Drag to move · two fingers to resize and turn. This is a preview drawn over the camera, not anchored to the floor like real AR.</div>';
+    document.body.appendChild(ov);
+    const video=ov.querySelector('video'),cv=ov.querySelector('canvas'),ctx=cv.getContext('2d');let stream=null;
+    const S={x:.5,y:.62,scale:.38,yaw:35*DEG,pitch:22*DEG},R={x:.5,y:.62,scale:.38,yaw:35*DEG,pitch:22*DEG};
+    function size(){const r=cv.getBoundingClientRect();cv.width=Math.max(120,Math.round(r.width*Math.min(2,devicePixelRatio||1)));cv.height=Math.max(120,Math.round(r.height*Math.min(2,devicePixelRatio||1)));draw()}
+    function draw(){
+      const W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+      const sc=S.scale*Math.min(W,H),cx=S.x*W,cy=S.y*H,cyaw=Math.cos(S.yaw),syaw=Math.sin(S.yaw),cp=Math.cos(S.pitch),sp=Math.sin(S.pitch);
+      /* model: z up, base at z=0, centred in x/y with width 1. rotate about z by yaw, then tilt toward the viewer by pitch */
+      const pr=i=>{const x=P[i],y=P[i+1],z=P[i+2]-.0,rx=x*cyaw-y*syaw,ry=x*syaw+y*cyaw,py=ry*cp-z*sp,pz=ry*sp+z*cp;return [cx+rx*sc,cy+py*sc,pz]};
+      const pts=new Array(P.length/3);for(let i=0;i<pts.length;i++)pts[i]=pr(i*3);
+      /* ground shadow */
+      ctx.save();ctx.translate(cx,cy+sc*.02);ctx.scale(1,Math.max(.2,sp*.9));ctx.fillStyle='rgba(0,0,0,.35)';ctx.beginPath();ctx.arc(0,0,sc*.55,0,TAU);ctx.fill();ctx.restore();
+      const tris=[];for(let t=0;t<nT;t++){const a=I[t*3],b=I[t*3+1],c=I[t*3+2],pa=pts[a],pb=pts[b],pc=pts[c];tris.push([ (pa[2]+pb[2]+pc[2])/3,t])}
+      tris.sort((u,w)=>w[0]-u[0]);
+      const L=[.35,-.5,.8];const ll=Math.hypot(L[0],L[1],L[2]);
+      for(const [d,t] of tris){const a=I[t*3],b=I[t*3+1],c=I[t*3+2],pa=pts[a],pb=pts[b],pc=pts[c];
+        const nx=N[a*3],ny=N[a*3+1],nz=N[a*3+2],rx=nx*cyaw-ny*syaw,ry0=nx*syaw+ny*cyaw,ry=ry0*cp-nz*sp,rz=ry0*sp+nz*cp;
+        const lam=Math.abs(rx*L[0]+ry*L[1]+rz*L[2])/ll;const sh=.35+.65*Math.min(1,lam);
+        ctx.fillStyle='rgb('+Math.round(Cl[a*3]*255*sh)+','+Math.round(Cl[a*3+1]*255*sh)+','+Math.round(Cl[a*3+2]*255*sh)+')';
+        ctx.beginPath();ctx.moveTo(pa[0],pa[1]);ctx.lineTo(pb[0],pb[1]);ctx.lineTo(pc[0],pc[1]);ctx.closePath();ctx.fill();ctx.strokeStyle=ctx.fillStyle;ctx.lineWidth=.6;ctx.stroke()}
+    }
+    ov.draw=draw;ov.S=S;
+    const ptr=new Map();let last=null;
+    cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY]);last=null});
+    cv.addEventListener('pointermove',e=>{if(!ptr.has(e.pointerId))return;const prev=ptr.get(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY]);const r=cv.getBoundingClientRect();
+      if(ptr.size===1){S.x+=(e.clientX-prev[0])/r.width;S.y+=(e.clientY-prev[1])/r.height;draw()}
+      else if(ptr.size===2){const ps=[...ptr.values()],dx=ps[1][0]-ps[0][0],dy=ps[1][1]-ps[0][1],d=Math.hypot(dx,dy),a=Math.atan2(dy,dx);if(last){S.scale=clamp(S.scale*d/last.d,.05,1.6);S.yaw+=(a-last.a)*-1}last={d,a};draw()}});
+    const up=e=>{ptr.delete(e.pointerId);last=null};cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+    cv.addEventListener('wheel',e=>{e.preventDefault();S.scale=clamp(S.scale*Math.exp(-e.deltaY*.001),.05,1.6);draw()},{passive:false});
+    const close=()=>{if(stream)stream.getTracks().forEach(t=>t.stop());ov.remove();removeEventListener('resize',size)};
+    ov.onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;
+      if(b.dataset.a==='x')close();
+      if(b.dataset.a==='re'){Object.assign(S,R);draw()}
+      if(b.dataset.a==='shot'){try{const o=document.createElement('canvas');o.width=cv.width;o.height=cv.height;const g=o.getContext('2d');if(video.videoWidth){const vw=video.videoWidth,vh=video.videoHeight,k=Math.max(o.width/vw,o.height/vh);g.drawImage(video,(o.width-vw*k)/2,(o.height-vh*k)/2,vw*k,vh*k)}else{g.fillStyle='#222';g.fillRect(0,0,o.width,o.height)}g.drawImage(cv,0,0);o.toBlob(b2=>{const a=document.createElement('a');a.href=URL.createObjectURL(b2);a.download='vision-overlay.png';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},500)})}catch(x){}}};
+    addEventListener('resize',size);size();
+    try{
+      if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('no camera API');
+      try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false})}catch(e){stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}
+      video.srcObject=stream;await video.play().catch(()=>{});
+    }catch(e){ov.querySelector('[data-r=h]').textContent='No camera available ('+(e.message||e.name)+'). You can still move and resize the model on a dark background.';ov.style.background='#10131c'}
+    return ov;
+  }
+  /* diagnostics card in chat */
+  async function diagCard(){
+    const d=await diag();
+    addMsg('bot','<div class="cap"><b>AR check for this device</b>'+diagHTML(d).replace(/class="ok"/g,'style="color:#7bd88f"').replace(/class="no"/g,'style="color:#ffb74d"')+'<div style="margin-top:6px;opacity:.8">Open any Spatial Engine model (say “show a tesseract”) and press AR.</div></div>');
+    return d;
+  }
+  /* take over the Spatial Engine's AR button on every card */
+  function patchCards(){
+    const v=V39();if(!v||!v.cards)return;
+    v.cards.forEach(C=>{if(C._ar44||!C.el)return;C._ar44=1;C.ar=()=>openAR(C)});
+  }
+  try{new MutationObserver(patchCards).observe(document.getElementById('log')||document.body,{childList:true,subtree:true});patchCards()}catch(e){}
+
+  /* =====================================================================
+     Part B: scan to model (experimental)
+     ===================================================================== */
+  /* ---------- photos and masks ---------- */
+  function photoFrom(src){
+    const W0=src.naturalWidth||src.videoWidth||src.width,H0=src.naturalHeight||src.videoHeight||src.height,k=Math.min(1,200/Math.max(W0,H0)),w=Math.max(8,Math.round(W0*k)),h=Math.max(8,Math.round(H0*k));
+    const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(src,0,0,w,h);
+    const d=g.getImageData(0,0,w,h).data;return {w,h,d,canvas:c,bg:estimateBg(d,w,h),mask:null,bbox:null};
+  }
+  function estimateBg(d,w,h){
+    const R=[],G=[],B=[],t=Math.max(2,Math.round(Math.min(w,h)*.03));
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){if(x<t||y<t||x>=w-t||y>=h-t){const i=(y*w+x)*4;R.push(d[i]);G.push(d[i+1]);B.push(d[i+2])}}
+    const med=a=>{a.sort((p,q)=>p-q);return a[a.length>>1]};return [med(R),med(G),med(B)];
+  }
+  function computeMask(P,thr){
+    const {w,h,d,bg}=P,m=new Uint8Array(w*h);
+    for(let i=0;i<w*h;i++){const dr=d[i*4]-bg[0],dg=d[i*4+1]-bg[1],db=d[i*4+2]-bg[2];m[i]=Math.sqrt(dr*dr+dg*dg+db*db)>thr?1:0}
+    /* largest connected blob */
+    const lab=new Int32Array(w*h),sizes=[0];let n=0;const stack=[];
+    for(let s0=0;s0<w*h;s0++){if(!m[s0]||lab[s0])continue;n++;let cnt=0;stack.push(s0);lab[s0]=n;
+      while(stack.length){const p=stack.pop();cnt++;const x=p%w,y=(p/w)|0;
+        if(x>0&&m[p-1]&&!lab[p-1]){lab[p-1]=n;stack.push(p-1)}if(x<w-1&&m[p+1]&&!lab[p+1]){lab[p+1]=n;stack.push(p+1)}
+        if(y>0&&m[p-w]&&!lab[p-w]){lab[p-w]=n;stack.push(p-w)}if(y<h-1&&m[p+w]&&!lab[p+w]){lab[p+w]=n;stack.push(p+w)}}
+      sizes.push(cnt)}
+    let best=0;for(let i=1;i<=n;i++)if(sizes[i]>(sizes[best]||0))best=i;
+    const out=new Uint8Array(w*h);if(best)for(let i=0;i<w*h;i++)out[i]=lab[i]===best?1:0;
+    /* fill holes: anything not connected to the border through empty pixels becomes solid */
+    const seen=new Uint8Array(w*h);for(let x=0;x<w;x++){stack.push(x,(h-1)*w+x)}for(let y=0;y<h;y++){stack.push(y*w,y*w+w-1)}
+    while(stack.length){const p=stack.pop();if(seen[p]||out[p])continue;seen[p]=1;const x=p%w,y=(p/w)|0;if(x>0)stack.push(p-1);if(x<w-1)stack.push(p+1);if(y>0)stack.push(p-w);if(y<h-1)stack.push(p+w)}
+    let area=0,x0=w,x1=-1,y0=h,y1=-1;for(let i=0;i<w*h;i++){if(!seen[i])out[i]=1;if(out[i]){area++;const x=i%w,y=(i/w)|0;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}}
+    P.mask=out;P.area=area;P.bbox=area?{x0,x1,y0,y1}:null;P.thr=thr;return P;
+  }
+  const hexc=(r,g,b)=>'#'+[r,g,b].map(v=>clamp(Math.round(v),0,255).toString(16).padStart(2,'0')).join('');
+  const pix=(P,x,y)=>{x=clamp(Math.round(x),0,P.w-1);y=clamp(Math.round(y),0,P.h-1);const i=(y*P.w+x)*4;return [P.d[i],P.d[i+1],P.d[i+2]]};
+
+  /* ---------- one photo: inflate the silhouette into a pillow-shaped solid ---------- */
+  function inflateMesh(B,P,o){
+    const bb=P.bbox;if(!bb)return {err:'No object found in the photo. Pick the background colour by tapping the background, or lower the sensitivity.'};
+    const bw=bb.x1-bb.x0+1,bh=bb.y1-bb.y0+1,k=o.res/Math.max(bw,bh),nx=Math.max(4,Math.round(bw*k))+1,ny=Math.max(4,Math.round(bh*k))+1;
+    const inside=new Uint8Array(nx*ny),X=i=>bb.x0+i/(nx-1)*(bw-1),Y=j=>bb.y0+j/(ny-1)*(bh-1);
+    for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){const px=Math.round(X(i)),py=Math.round(Y(j));inside[j*nx+i]=P.mask[py*P.w+px]?1:0}
+    /* distance to the outline, chamfer 3-4 */
+    const INF=1e9,D=new Float64Array(nx*ny);for(let i=0;i<nx*ny;i++)D[i]=inside[i]?INF:0;
+    const at=(i,j)=>(i<0||j<0||i>=nx||j>=ny)?0:D[j*nx+i];
+    for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){if(!inside[j*nx+i])continue;D[j*nx+i]=Math.min(D[j*nx+i],at(i-1,j)+1,at(i,j-1)+1,at(i-1,j-1)+1.414,at(i+1,j-1)+1.414)}
+    for(let j=ny-1;j>=0;j--)for(let i=nx-1;i>=0;i--){if(!inside[j*nx+i])continue;D[j*nx+i]=Math.min(D[j*nx+i],at(i+1,j)+1,at(i,j+1)+1,at(i+1,j+1)+1.414,at(i-1,j+1)+1.414)}
+    let dm=0;for(let i=0;i<nx*ny;i++)if(inside[i]&&D[i]>dm)dm=D[i];
+    const Rr=Math.max(1.5,dm-1);let H=new Float64Array(nx*ny);
+    for(let i=0;i<nx*ny;i++){if(!inside[i])continue;const d=Math.max(0,D[i]-1),dn=Math.min(1,d/Rr);H[i]=Math.sqrt(Math.max(0,1-(1-dn)*(1-dn)))*Rr*o.thick}
+    for(let p=0;p<o.smooth;p++){const H2=new Float64Array(H);for(let j=1;j<ny-1;j++)for(let i=1;i<nx-1;i++){const q=j*nx+i;if(!inside[q]||D[q]<=1)continue;let s=0,c=0;for(let dj=-1;dj<=1;dj++)for(let di=-1;di<=1;di++){const r=q+dj*nx+di;if(inside[r]){s+=H[r];c++}}H2[q]=s/c}H=H2}
+    const stepx=bw/(nx-1),stepy=bh/(ny-1),cx=bw/2,cy=bh/2;
+    const V=(i,j,side)=>[(i*stepx-cx),side*(o.flatBack&&side>0?0:H[j*nx+i]),-(j*stepy-cy)];
+    let tris=0,miss=0;
+    for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){
+      const a=j*nx+i,b=a+1,c=a+nx+1,d=a+nx;if(!(inside[a]&&inside[b]&&inside[c]&&inside[d])){miss++;continue}
+      const px=X(i+.5),py=Y(j+.5),col=pix(P,px,py),hx=hexc(col[0],col[1],col[2]),hb=hexc(col[0]*.8,col[1]*.8,col[2]*.8);
+      B.tri(V(i,j,-1),V(i,j+1,-1),V(i+1,j+1,-1),hx);B.tri(V(i,j,-1),V(i+1,j+1,-1),V(i+1,j,-1),hx);
+      B.tri(V(i,j,1),V(i+1,j+1,1),V(i,j+1,1),hb);B.tri(V(i,j,1),V(i+1,j,1),V(i+1,j+1,1),hb);tris+=4;
+    }
+    return {tris,nx,ny,maxH:dm*o.thick,widthPx:bw,heightPx:bh,H,inside,nxy:[nx,ny]};
+  }
+
+  /* ---------- many photos: carve a solid from the silhouettes (visual hull) ---------- */
+  function carve(photos,o){
+    const n=photos.length,G=o.res,use=photos.filter(p=>p.bbox);if(use.length<n)return {err:'The object was not found in '+(n-use.length)+' of the photos.'};
+    /* turntable axis in the image = average horizontal centre; table level = typical bottom edge; size = biggest extent */
+    let ax=0,vb=0,L=0,hs=[];photos.forEach(p=>{ax+=(p.bbox.x0+p.bbox.x1)/2/p.w;vb+=p.bbox.y1/p.h;L=Math.max(L,Math.max(p.bbox.x1-p.bbox.x0,p.bbox.y1-p.bbox.y0)+1);hs.push(p.bbox.y1-p.bbox.y0+1)});
+    ax/=n;vb/=n;L*=1.08;
+    const sgn=o.reverse?-1:1,ang=photos.map((_,k)=>sgn*TAU*k/n),cs_=ang.map(Math.cos),sn_=ang.map(Math.sin);
+    const fill=(g,axf)=>{const occ=new Uint8Array(g*g*g),cs=L/g;let count=0;
+      for(let kz=0;kz<g;kz++){const z=(kz+.5)*cs;
+        for(let ky=0;ky<g;ky++){const y=(ky+.5)*cs-L/2;
+          for(let kx=0;kx<g;kx++){const x=(kx+.5)*cs-L/2;let ok=true;
+            for(let k=0;k<n&&ok;k++){const p=photos[k],u=axf*p.w+(x*cs_[k]-y*sn_[k]),v=vb*p.h-z,ui=Math.round(u),vi=Math.round(v);
+              if(ui<0||vi<0||ui>=p.w||vi>=p.h||!p.mask[vi*p.w+ui])ok=false}
+            if(ok){occ[(kz*g+ky)*g+kx]=1;count++}}}}
+      return {occ,count}};
+    /* the turntable axis is not exactly the middle of each outline: pick the position where the photos agree the most */
+    let bestAx=ax,bestC=-1;for(let off=-.06;off<=.0601;off+=.005){const r=fill(16,ax+off);if(r.count>bestC){bestC=r.count;bestAx=ax+off}}
+    ax=bestAx;const F=fill(G,ax),occ=F.occ,count=F.count,cs=L/G;
+    if(!count)return {err:'The photos do not agree on any shape. Check the background colour, and that the object stays in the same place on the turntable.'};
+    /* keep only the biggest connected lump */
+    const lab=new Int32Array(G*G*G),sz=[0];let nl=0;const st=[];
+    for(let s0=0;s0<occ.length;s0++){if(!occ[s0]||lab[s0])continue;nl++;let c=0;st.push(s0);lab[s0]=nl;
+      while(st.length){const q=st.pop();c++;const x=q%G,y=((q/G)|0)%G,z=(q/(G*G))|0;
+        const tryN=(r)=>{if(occ[r]&&!lab[r]){lab[r]=nl;st.push(r)}};
+        if(x>0)tryN(q-1);if(x<G-1)tryN(q+1);if(y>0)tryN(q-G);if(y<G-1)tryN(q+G);if(z>0)tryN(q-G*G);if(z<G-1)tryN(q+G*G)}
+      sz.push(c)}
+    let bl=1;for(let i=2;i<=nl;i++)if(sz[i]>sz[bl])bl=i;
+    for(let i=0;i<occ.length;i++)if(occ[i]&&lab[i]!==bl)occ[i]=0;
+    let vox=0;for(let i=0;i<occ.length;i++)vox+=occ[i];
+    return {occ,G,L,cs,ax,vb,ang,vox,n};
+  }
+  function carveMesh(B,photos,C,o){
+    const {occ,G,cs,L,ax,vb,ang}=C,n=photos.length,at=(x,y,z)=>(x<0||y<0||z<0||x>=G||y>=G||z>=G)?0:occ[(z*G+y)*G+x];
+    const colAt=(x,y,z,nx,ny)=>{ /* choose the photo whose camera faces this side best */
+      let bk=0,bv=-9;for(let k=0;k<n;k++){const sx=Math.sin(ang[k]),cx=Math.cos(ang[k]),f=-(nx*sx+ny*cx);if(f>bv){bv=f;bk=k}}
+      const p=photos[bk],X=(x+.5)*cs-L/2,Y=(y+.5)*cs-L/2,Z=(z+.5)*cs,u=ax*p.w+(X*Math.cos(ang[bk])-Y*Math.sin(ang[bk])),v=vb*p.h-Z,c=pix(p,u,v);
+      return hexc(c[0]*(.78+.22*Math.max(0,bv)),c[1]*(.78+.22*Math.max(0,bv)),c[2]*(.78+.22*Math.max(0,bv)))};
+    const P=(x,y,z)=>[x*cs-L/2,y*cs-L/2,z*cs];let faces=0;
+    for(let z=0;z<G;z++)for(let y=0;y<G;y++)for(let x=0;x<G;x++){if(!at(x,y,z))continue;
+      const q=(a,b,c,d,col)=>{B.tri(a,b,c,col);B.tri(a,c,d,col);faces++};
+      if(!at(x+1,y,z))q(P(x+1,y,z),P(x+1,y+1,z),P(x+1,y+1,z+1),P(x+1,y,z+1),colAt(x,y,z,1,0));
+      if(!at(x-1,y,z))q(P(x,y,z),P(x,y,z+1),P(x,y+1,z+1),P(x,y+1,z),colAt(x,y,z,-1,0));
+      if(!at(x,y+1,z))q(P(x,y+1,z),P(x,y+1,z+1),P(x+1,y+1,z+1),P(x+1,y+1,z),colAt(x,y,z,0,1));
+      if(!at(x,y-1,z))q(P(x,y,z),P(x+1,y,z),P(x+1,y,z+1),P(x,y,z+1),colAt(x,y,z,0,-1));
+      if(!at(x,y,z+1))q(P(x,y,z+1),P(x+1,y,z+1),P(x+1,y+1,z+1),P(x,y+1,z+1),colAt(x,y,z,0,0));
+      if(!at(x,y,z-1))q(P(x,y,z),P(x,y+1,z),P(x+1,y+1,z),P(x+1,y,z),colAt(x,y,z,0,0));
+    }
+    return {faces,tris:faces*2};
+  }
+  /* how well does the carved solid reproduce each photo's silhouette? (1 = perfectly) */
+  function reprojection(photos,C){
+    let tot=0;const per=[];
+    photos.forEach((p,k)=>{const bm=new Uint8Array(p.w*p.h),G=C.G,cs=C.cs,c=Math.cos(C.ang[k]),s=Math.sin(C.ang[k]);
+      for(let z=0;z<G;z++)for(let y=0;y<G;y++)for(let x=0;x<G;x++){if(!C.occ[(z*G+y)*G+x])continue;const X=(x+.5)*cs-C.L/2,Y=(y+.5)*cs-C.L/2,Z=(z+.5)*cs,u=Math.round(C.ax*p.w+X*c-Y*s),v=Math.round(C.vb*p.h-Z);
+        for(let dv=-1;dv<=1;dv++)for(let du=-1;du<=1;du++){const uu=u+du,vv=v+dv;if(uu>=0&&vv>=0&&uu<p.w&&vv<p.h)bm[vv*p.w+uu]=1}}
+      let i1=0,u1=0;for(let i=0;i<bm.length;i++){const a=bm[i],b=p.mask[i];if(a&&b)i1++;if(a||b)u1++}
+      per.push(u1?i1/u1:0);tot+=u1?i1/u1:0});
+    return {mean:tot/photos.length,per};
+  }
+  /* ---------- a Spatial Engine model from either method ---------- */
+  function scanGen(kind,photos,title){
+    const base={id:'scan',title:title||'Scan',domain:'Scan to model · experimental',view:{pitch:20*DEG,yaw:-40*DEG},noExplode:true,fitK:2.2};
+    if(kind==='single'){
+      const P=photos[0];
+      return Object.assign(base,{
+        params:[{id:'res',label:'Detail (grid size)',min:30,max:110,step:2,v:70,fmt:v=>Math.round(v)},{id:'thick',label:'Thickness',min:.1,max:2,step:.05,v:.7},{id:'smooth',label:'Smoothing',min:0,max:12,step:1,v:4,fmt:v=>Math.round(v)}],
+        toggles:[{id:'flat',label:'Flat back (relief)',v:false}],
+        speak:'This is a single photo inflated into a pillow-shaped solid. The back is a mirror of the front, so it is a guess, not a measurement.',
+        build(st,B){const r=inflateMesh(B,P,{res:Math.round(st.p.res),thick:st.p.thick,smooth:Math.round(st.p.smooth),flatBack:!!st.t.flat});
+          if(r.err)return {verify:[{ok:false,t:r.err}],cap:r.err};
+          return {verify:[{ok:true,t:'Outline found: '+r.widthPx+' × '+r.heightPx+' px, '+r.tris+' triangles.'},{ok:false,t:'Experimental: depth is invented by inflating the outline. Nothing in one photo says how thick the real object is.'}],cap:'<b>One photo, inflated.</b> Thickness and smoothing are yours to choose; the real shape of the back is unknown.'}}});
+    }
+    let cache=null,ckey='';
+    return Object.assign(base,{
+      params:[{id:'res',label:'Detail (voxels per side)',min:16,max:56,step:2,v:36,fmt:v=>Math.round(v)}],toggles:[{id:'rev',label:'Reverse turn direction',v:false}],
+      speak:'This solid is carved from the outlines in your photos. It cannot show hollows or fine detail.',
+      build(st,B){const key=Math.round(st.p.res)+'|'+(st.t.rev?1:0);if(key!==ckey){cache=carve(photos,{res:Math.round(st.p.res),reverse:!!st.t.rev});ckey=key;if(!cache.err)cache.rep=reprojection(photos,cache)}
+        if(cache.err)return {verify:[{ok:false,t:cache.err}],cap:cache.err};
+        const r=carveMesh(B,photos,cache,{});
+        return {verify:[{ok:cache.rep.mean>.85,t:'Silhouette match: the carved solid reproduces the outlines in your photos with '+(cache.rep.mean*100).toFixed(1)+'% average overlap ('+photos.length+' photos, '+cache.vox+' voxels, '+r.tris+' triangles).'},
+          {ok:false,t:'Experimental: carving from outlines assumes the camera is far away and the object turned in equal steps. Hollow parts, deep dents and fine texture cannot be recovered.'}],cap:'<b>Carved from '+photos.length+' photos.</b> If it looks mirrored, tick “Reverse turn direction”.'}}});
+  }
+
+  /* ---------- the scan card ---------- */
+  const st2=document.createElement('style');st2.textContent=`
+  .v44{border:1px solid rgba(179,136,255,.45);border-radius:14px;background:rgba(14,9,22,.94);padding:10px;margin:2px 0;max-width:100%;color:#efe6ff}
+  .v44 .h{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}.v44 .t{font-weight:700;color:#f6f0ff}.v44 .k{font-size:11px;color:#b9a2e6;text-transform:uppercase;letter-spacing:1px}
+  .v44 .cap{font-size:13px;margin:6px 2px;line-height:1.4}.v44 .cap.dim{color:#c4b2e8;font-size:12px}
+  .v44 .row{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;align-items:center}.v44 .chip{font-size:12px;padding:4px 10px;border:1px solid rgba(179,136,255,.5);border-radius:14px;cursor:pointer}.v44 .chip.on{background:rgba(179,136,255,.25);color:#fff}
+  .v44 canvas.pv{width:100%;display:block;border-radius:10px;background:#07040e;aspect-ratio:4/3;cursor:crosshair;margin-top:6px}
+  .v44 .th{display:flex;gap:6px;overflow-x:auto;padding:4px 0}.v44 .th canvas{width:64px;height:48px;border-radius:6px;border:2px solid transparent;flex:none;cursor:pointer;background:#07040e}.v44 .th canvas.on{border-color:#b388ff}
+  .v44 label.k{display:flex;flex-direction:column;gap:2px;font-size:12px;color:#d6c8f2;flex:1;min-width:140px}.v44 input[type=range]{width:100%}
+  .v44 .warn{color:#ffb74d}.v44 .bad{color:#ff7b7b}.v44 .good{color:#7bd88f}`;
+  document.head.appendChild(st2);
+  const SCARDS=[];let SID=0;
+  function openScan(mode){
+    const C={id:++SID,mode:mode==='turn'?'turn':'single',photos:[],sel:0,thr:42,dead:false,model:null};
+    const el=addMsg('bot v44msg','<div class="v44"><div class="h"><span class="t">Scan to 3D</span><span class="k">experimental · runs in your browser</span></div>'
+      +'<div class="row" data-r="mode"><span class="chip" data-m="single">One photo → inflated shape</span><span class="chip" data-m="turn">Turntable photos → carved shape</span></div>'
+      +'<div class="cap dim" data-r="how"></div>'
+      +'<div class="row"><button class="btn sm" data-a="file">🖼 Choose photos</button><button class="ghost sm" data-a="take">📷 Take a photo</button><button class="ghost sm" data-a="web">🎥 Webcam snapshot</button><button class="ghost sm" data-a="clear">Clear</button></div>'
+      +'<input type="file" accept="image/*" multiple hidden data-r="fi"><input type="file" accept="image/*" capture="environment" hidden data-r="fc">'
+      +'<canvas class="pv" width="480" height="360" data-r="pv"></canvas><div class="th" data-r="th"></div>'
+      +'<div class="row"><label class="k"><span>Sensitivity to the background <b data-r="tv"></b></span><input type="range" min="12" max="140" step="1" data-r="thr"></label></div>'
+      +'<div class="cap dim">Tap the picture on the plain background to tell me its colour. Red-tinted areas are treated as background.</div>'
+      +'<div class="row"><button class="btn" data-a="build">🧊 Build 3D model</button></div><div class="cap" data-r="msg"></div></div>');
+    C.el=el;const Q=s=>el.querySelector('[data-r='+s+']');C.Q=Q;
+    const sync=()=>{el.querySelectorAll('[data-m]').forEach(c=>c.classList.toggle('on',c.dataset.m===C.mode));
+      Q('how').innerHTML=C.mode==='single'?'Use <b>one photo</b> of an object on a plain, contrasting background (a sheet of paper works). I find its outline and puff it into a rounded solid. The back is invented, so this is a quick relief, not a scan.'
+        :'Put the object on something you can turn (a lazy Susan or a sheet of paper), plain contrasting background, camera fixed at the same distance and height. Take <b>8 to 24 photos</b>, turning it the <b>same angle each time, counter-clockwise seen from above</b>. Add them in order. I carve a solid from the outlines.'};
+    C.sync=sync;sync();Q('thr').value=C.thr;Q('tv').textContent=C.thr;
+    C.addCanvas=src=>{const P=photoFrom(src);if(C.mode==='single')C.photos=[P];else C.photos.push(P);if(C.photos.length>40)C.photos.shift();computeMask(P,C.thr);C.sel=C.photos.length-1;redraw();return P};
+    const loadFile=f=>new Promise(res=>{const u=URL.createObjectURL(f),im=new Image();im.onload=()=>{C.addCanvas(im);URL.revokeObjectURL(u);res()};im.onerror=()=>{URL.revokeObjectURL(u);Q('msg').innerHTML='<span class="bad">I could not read “'+esc2(f.name)+'” as an image.</span>';res()};im.src=u});
+    const files=async list=>{const arr=[...list].sort((a,b)=>a.name<b.name?-1:1);for(const f of arr)await loadFile(f);if(C.mode==='turn'&&arr.length>1)Q('msg').textContent='Photos are used in name order. Rename them if they are not in turning order.'};
+    Q('fi').onchange=e=>files(e.target.files);Q('fc').onchange=e=>files(e.target.files);
+    function redraw(){
+      const pv=Q('pv'),g=pv.getContext('2d');g.fillStyle='#07040e';g.fillRect(0,0,480,360);
+      const P=C.photos[C.sel];
+      if(P){const k=Math.min(480/P.w,360/P.h),w=P.w*k,h=P.h*k,ox=(480-w)/2,oy=(360-h)/2;g.drawImage(P.canvas,ox,oy,w,h);
+        const im=g.getImageData(ox|0,oy|0,Math.max(1,w|0),Math.max(1,h|0)),dd=im.data;
+        for(let y=0;y<(h|0);y++)for(let x=0;x<(w|0);x++){const sx=Math.min(P.w-1,(x/k)|0),sy=Math.min(P.h-1,(y/k)|0);if(!P.mask[sy*P.w+sx]){const i=(y*(w|0)+x)*4;dd[i]=dd[i]*.35+110;dd[i+1]*=.35;dd[i+2]*=.35}}
+        g.putImageData(im,ox|0,oy|0);P._box={ox,oy,k};
+        g.strokeStyle='#b388ff';g.lineWidth=2;if(P.bbox){g.strokeRect(ox+P.bbox.x0*k,oy+P.bbox.y0*k,(P.bbox.x1-P.bbox.x0+1)*k,(P.bbox.y1-P.bbox.y0+1)*k)}
+        g.fillStyle='rgb('+P.bg.map(Math.round).join(',')+')';g.fillRect(6,6,22,22);g.strokeStyle='#fff';g.strokeRect(6,6,22,22);g.fillStyle='#fff';g.font='15px sans-serif';g.fillText('background',34,22)}
+      else{g.fillStyle='#c4b2e8';g.font='18px sans-serif';g.textAlign='center';g.fillText('Add a photo to begin',240,180);g.textAlign='left'}
+      Q('th').innerHTML='';C.photos.forEach((p,i)=>{const t=document.createElement('canvas');t.width=64;t.height=48;const tg=t.getContext('2d');tg.drawImage(p.canvas,0,0,64,48);if(i===C.sel)t.className='on';t.title='photo '+(i+1);t.onclick=()=>{C.sel=i;redraw()};Q('th').appendChild(t)});
+      const n=C.photos.length;
+      Q('msg').innerHTML=n?(C.mode==='single'?'1 photo ready.':n+' photos ready'+(n<8?' <span class="warn">(8 or more gives a much better shape)</span>':'')+'. Each photo is treated as '+(360/n).toFixed(1)+'° further around.')+(C.photos[C.sel]&&!C.photos[C.sel].area?' <span class="bad">No object found in this photo: tap the background or lower the sensitivity.</span>':''):'';
+    }
+    C.redraw=redraw;redraw();
+    Q('pv').onclick=e=>{const P=C.photos[C.sel];if(!P||!P._box)return;const r=Q('pv').getBoundingClientRect(),cx=(e.clientX-r.left)/r.width*480,cy=(e.clientY-r.top)/r.height*360,b=P._box,x=(cx-b.ox)/b.k,y=(cy-b.oy)/b.k;
+      if(x<0||y<0||x>=P.w||y>=P.h)return;const acc=[0,0,0];let c=0;for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const p=pix(P,x+dx,y+dy);acc[0]+=p[0];acc[1]+=p[1];acc[2]+=p[2];c++}
+      const bg=acc.map(v=>v/c);C.photos.forEach(p=>{p.bg=bg.slice();computeMask(p,C.thr)});redraw()};
+    Q('thr').oninput=()=>{C.thr=+Q('thr').value;Q('tv').textContent=C.thr;C.photos.forEach(p=>computeMask(p,C.thr));redraw()};
+    el.onclick=async e=>{
+      const m=e.target.closest('[data-m]');if(m){if(C.mode!==m.dataset.m){C.mode=m.dataset.m;if(C.mode==='single'&&C.photos.length>1){C.photos=[C.photos[C.sel]];C.sel=0}sync();redraw()}return}
+      const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a;
+      if(a==='file')Q('fi').click();
+      if(a==='take')Q('fc').click();
+      if(a==='clear'){C.photos=[];C.sel=0;redraw()}
+      if(a==='web'){try{const s=await navigator.mediaDevices.getUserMedia({video:true,audio:false}),v=document.createElement('video');v.playsInline=true;v.muted=true;v.srcObject=s;await v.play();await new Promise(r=>setTimeout(r,700));C.addCanvas(v);s.getTracks().forEach(t=>t.stop())}catch(x){Q('msg').innerHTML='<span class="bad">Could not use the webcam ('+esc2(x.message||x.name)+').</span>'}}
+      if(a==='build')build(C);
+    };
+    SCARDS.push(C);return C;
+  }
+  function build(C){
+    const Q=C.Q,v=V39();if(!v||!v.open){Q('msg').innerHTML='<span class="bad">The Spatial Engine (Pack 39) is needed to show the model.</span>';return null}
+    const n=C.photos.length;if(!n){Q('msg').innerHTML='<span class="warn">Add at least one photo first.</span>';return null}
+    C.photos.forEach(p=>computeMask(p,C.thr));
+    if(C.mode==='turn'&&n<3){Q('msg').innerHTML='<span class="warn">A turntable scan needs at least 3 photos (8 or more is much better). Add more, or switch to “One photo”.</span>';return null}
+    if(C.photos.some(p=>!p.area)){Q('msg').innerHTML='<span class="bad">I cannot find the object in '+C.photos.filter(p=>!p.area).length+' photo(s). Tap the plain background in the picture, or lower the sensitivity.</span>';return null}
+    const gen=scanGen(C.mode==='turn'?'turn':'single',C.mode==='turn'?C.photos:[C.photos[C.sel]],C.mode==='turn'?'Scan of '+n+' photos':'Scan: inflated photo');
+    C.gen=gen;const M=v.open('scan',{gen});C.model=M;Q('msg').innerHTML='<span class="good">Built. The model opened below; use its sliders, export (GLB, STL, OBJ) or AR.</span>';
+    say(C.mode==='turn'?'Carved a rough solid from your photos.':'Inflated your photo into a rough solid.');return M;
+  }
+
+  /* =====================================================================
+     Chat routing
+     ===================================================================== */
+  async function chat44(s){
+    const f=s.split('\n')[0];
+    if(/\b(can|does|will|is)\b.*\b(my|this)\b.*\b(phone|device|tablet|iphone|android|browser)\b.*\bAR\b|\b(check|test)\b.*\bAR\b.*(support|work|device|phone)|\bAR (support|check|test|diagnos)/i.test(f)){done44();await diagCard();return true}
+    if(/\b(scan|photograph|photogrammetry)\b/i.test(f)&&/\b(object|photo|photos|picture|pictures|image|3d|model|thing)\b/i.test(f)&&!/\b(document|qr|barcode|virus|port)\b/i.test(f)||
+       /\b(photo|photos|picture|pictures|image|images|selfie)\b.*\b(into|to|as)\b.*\b(3[- ]?d|model|mesh|stl)\b|\b(3[- ]?d|model|mesh)\b.*\bfrom\b.*\b(photo|photos|picture|pictures|image|images)\b/i.test(f)){
+      done44();const mode=/\b(turntable|turn ?table|multiple|many|several|photos|pictures|images|360|around|rotate|carve)\b/i.test(f)?'turn':'single';
+      openScan(mode);say('Add your photo'+(mode==='turn'?'s':'')+' and press build. This is experimental, so expect a rough shape.');return true}
+    return false;
+  }
+  const _route44=route;
+  route=async function(t){
+    const s=String(t).trim();
+    try{if(s.length<400&&await chat44(s))return true}catch(e){console.error('PACK 44',e);done44();botSay('⚠ '+(e.message||e),{silent:true});return true}
+    return _route44(t);
+  };
+  window.V44={version:44,openAR,openOverlay,diag,diagHTML,glbAt,scaleMesh,patchCards,scan:{open:openScan,cards:SCARDS,photoFrom,computeMask,inflateMesh,carve,carveMesh,reprojection,scanGen,build}};
+  console.log('PACK 44 loaded: AR placement + scan to model (experimental)');
+})()}catch(e){console.error('PACK 44 failed:',e)}
 </script>
 </body>
 </html>
