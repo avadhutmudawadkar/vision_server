@@ -16512,6 +16512,1649 @@ Rules: one action per turn. Never type passwords, card numbers or one-time codes
   console.log('PACK 46 loaded: Ghost Hands');
 })()}catch(e){console.error('PACK 46 failed:',e)}
 /* ================= END PACK 46 ================= */
+ /* ================= PACK 47: What-If Simulator ================= */
+/* Paste anywhere after your other packs, before the closing script tag.                                                            */
+/* Ask:  "what if gravity were half?"  ·  "what if the Moon were closer?"  ·  "what if the Moon was half the distance?"             */
+/*       "what if Earth were twice as far from the Sun?"  ·  "what if the Sun were twice as massive?"  ·  "what if gravity was like Mars?" */
+/*       "what if there was no air?"  ·  "what if Earth were twice as big?"                                                          */
+/* It integrates the real equations of motion (RK4 for throws and pendulums, velocity-Verlet for orbits), plays the real world next to  */
+/* the what-if world, tabulates the numbers, and checks the simulation against the textbook formulas.                                */
+try{(function(){
+  if(window.__pack47)return;window.__pack47=1;
+  const TAU=Math.PI*2,DEG=Math.PI/180,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const say=t=>{try{const T=window.V35&&V35.TTS;if(T&&T.on)return T.say(t,{force:false,max:700})}catch(e){}};
+  const DAY=86400,G0=9.80665,AU=1.495978707e8,MOON_A=384400,MU_EM=398600.4418+4902.8,MU_SUN=1.32712440018e11,RE=6371,RMOON=1737.4,ROCHE=18400;
+  const BODY_G={moon:1.62,mars:3.71,jupiter:24.79,venus:8.87,saturn:10.44,mercury:3.70,neptune:11.15,uranus:8.87,pluto:0.62,sun:274,earth:G0};
+  const AU_OF={mercury:.387,venus:.723,earth:1,mars:1.524,jupiter:5.203,saturn:9.537,uranus:19.19,neptune:30.07};
+  const NUMW={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,hundred:100};
+
+  /* ------------------------------------------------------------------ text -> scenario ------------------------------------------------------------------ */
+  function mult(s){
+    let m;
+    if((m=s.match(/(\d+(?:\.\d+)?)\s*(?:x|×|times)\b/)))return +m[1];
+    if((m=s.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|hundred)\s+times\b/)))return NUMW[m[1]];
+    if(/\b(twice|double|doubled)\b/.test(s))return 2;
+    if(/\b(triple|tripled|thrice)\b/.test(s))return 3;
+    if(/\bhalf\b/.test(s))return .5;
+    if(/\bquarter\b/.test(s))return .25;
+    if(/\bthird\b/.test(s))return 1/3;
+    return null;
+  }
+  function pct(s,more,less){
+    const m=s.match(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s*(\w+)?/);if(!m)return null;
+    const n=+m[1]/100,w=m[2]||'';
+    if(more.test(w))return 1+n;if(less.test(w))return 1-n;
+    return null;
+  }
+  function parse(text){
+    const s=String(text||'').toLowerCase().replace(/[?!.,]+/g,' ').replace(/\s+/g,' ').trim();
+    if(!/\b(what if|what would happen|what happens|suppose|imagine|if the|if earth|if gravity|if there)\b/.test(s))return null;
+    const MORE=/^(strong\w*|more|high\w*|bigger|larger|farther|further|heav\w*|massive|dense\w*|thick\w*)$/,LESS=/^(weak\w*|less|low\w*|smaller|closer|nearer|light\w*|thin\w*)$/;
+    /* Moon distance */
+    if(/\bmoon\b/.test(s)&&!/\b(on|at|from) (the )?moon\b/.test(s)&&/\b(closer|nearer|farther|further|distance|away|far|close|km|kilometers|kilometres|miles|orbit)\b/.test(s)){
+      let f=null,m;
+      if((m=s.match(/(\d[\d,]*(?:\.\d+)?)\s*(km|kilometers|kilometres|miles?)\b/))){f=(+m[1].replace(/,/g,''))*(/^mile/.test(m[2])?1.609344:1)/MOON_A}
+      else{
+        const p=pct(s,/^(farther|further|more|away)$/,/^(closer|nearer|less)$/);
+        if(p!=null)f=p;
+        else{
+          const k=mult(s),closer=/\b(closer|nearer|close)\b/.test(s),farther=/\b(farther|further|far|away)\b/.test(s);
+          if(k!=null){f=(closer&&k>1)?1/k:k}else f=closer?.5:farther?2:null;
+        }
+      }
+      if(f==null)return null;
+      return {id:'moon',vals:{df:f},title:'the Moon at '+fmtF(f)+' its distance'};
+    }
+    /* Sun / star */
+    if(/\b(sun|star)\b/.test(s)&&/\b(massive|mass|heavier|lighter|bigger|smaller|distance|closer|farther|further|far|close|orbit|au)\b/.test(s)&&!/\bmoon\b/.test(s)){
+      if(/\b(massive|mass|heavier|lighter|bigger|smaller)\b/.test(s)&&!/\b(distance|closer|farther|further)\b/.test(s)){
+        let k=mult(s);const p=pct(s,MORE,LESS);if(p!=null)k=p;
+        if(k==null)k=/\b(lighter|smaller)\b/.test(s)?.5:2;
+        return {id:'sun',vals:{af:1,Mf:k},title:'a Sun with '+fmtF(k)+' its mass'};
+      }
+      let f=null,m;
+      if((m=s.match(/\b(mercury|venus|mars|jupiter|saturn|uranus|neptune)\b/)))f=AU_OF[m[1]];
+      else if((m=s.match(/(\d+(?:\.\d+)?)\s*au\b/)))f=+m[1];
+      else{
+        const p=pct(s,/^(farther|further|more|away)$/,/^(closer|nearer|less)$/);
+        if(p!=null)f=p;
+        else{const k=mult(s),closer=/\b(closer|nearer|close)\b/.test(s);if(k!=null)f=(closer&&k>1)?1/k:k;else f=closer?.5:2}
+      }
+      return {id:'sun',vals:{af:f,Mf:1},title:'Earth at '+fmtF(f)+' its distance from the Sun'};
+    }
+    /* planet size (same density) */
+    if(/\b(earth|planet)\b/.test(s)&&/\b(bigger|larger|smaller|size|big|large|small|radius|diameter)\b/.test(s)&&!/\bsun\b/.test(s)){
+      let k=mult(s);const smaller=/\b(smaller|small)\b/.test(s);
+      if(k==null)k=smaller?.5:2;else if(smaller&&k>1)k=1/k;
+      return {id:'gravity',vals:{gf:k,r:k},planet:k,title:'an Earth '+fmtF(k)+' as wide (same density)'};
+    }
+    /* air */
+    if(/\b(air|atmosphere|atmospheric)\b/.test(s)&&!/\b(gravity)\b/.test(s)){
+      let k=null;
+      if(/\b(no|without|zero|vacuum)\b/.test(s))k=0;
+      else{const m=mult(s);const p=pct(s,MORE,LESS);if(p!=null)k=p;else if(m!=null)k=(/\b(thin|less|lower|half)\b/.test(s)&&m>1)?1/m:m;else k=/\b(thin|less|lower)\b/.test(s)?.5:2}
+      return {id:'air',vals:{k},title:k===0?'no air':'air '+fmtF(k)+' as dense'};
+    }
+    /* gravity */
+    if(/\b(gravity|gravitational|weigh|weight|jump)\b/.test(s)||/\b(on|like) (the )?(moon|mars|jupiter|venus|saturn|mercury|neptune|uranus|pluto)\b/.test(s)){
+      let f=null,m,name='';
+      if((m=s.match(/\b(?:on|like|at|of) (?:the )?(moon|mars|jupiter|venus|saturn|mercury|neptune|uranus|pluto|sun)\b/))){f=BODY_G[m[1]]/G0;name=m[1]}
+      else if(/\b(no|zero|without) (gravity)|\bweightless/.test(s)){f=.02}
+      else if((m=s.match(/(\d+(?:\.\d+)?)\s*(?:m\/s2|m\/s²|ms2|m per s)/)))f=+m[1]/G0;
+      else if((m=s.match(/(\d+(?:\.\d+)?)\s*g\b/)))f=+m[1];
+      else{
+        const p=pct(s,MORE,LESS);
+        if(p!=null)f=p;
+        else{const k=mult(s),weak=/\b(weaker|lower|less|lighter|reduced)\b/.test(s);if(k!=null)f=(weak&&k>1)?1/k:k;else f=weak?.5:2}
+      }
+      return {id:'gravity',vals:{gf:clamp(f,.02,40)},name,title:name?'gravity like '+name[0].toUpperCase()+name.slice(1):'gravity at '+fmtF(f)+' normal'};
+    }
+    return null;
+  }
+  function fmtF(f){
+    const r=Math.round(f*100)/100;
+    if(Math.abs(r-.5)<1e-9)return 'half';if(Math.abs(r-2)<1e-9)return '2×';if(Math.abs(r-.25)<1e-9)return 'a quarter';
+    return '×'+(f>=10?Math.round(f):+f.toPrecision(3));
+  }
+
+  /* ------------------------------------------------------------------ numerical physics ------------------------------------------------------------------ */
+  function rk4(f,s,t,h){
+    const n=s.length,k1=f(s,t),s2=new Array(n),s3=new Array(n),s4=new Array(n);
+    for(let i=0;i<n;i++)s2[i]=s[i]+k1[i]*h/2;const k2=f(s2,t+h/2);
+    for(let i=0;i<n;i++)s3[i]=s[i]+k2[i]*h/2;const k3=f(s3,t+h/2);
+    for(let i=0;i<n;i++)s4[i]=s[i]+k3[i]*h;const k4=f(s4,t+h);
+    const o=new Array(n);for(let i=0;i<n;i++)o[i]=s[i]+h*(k1[i]+2*k2[i]+2*k3[i]+k4[i])/6;return o;
+  }
+  /* thrown ball with optional quadratic drag. cdrag = rho*Cd*A/(2m) in 1/m */
+  function throwBall(g,v0,angDeg,cdrag){
+    const h=.002,a=angDeg*DEG;let s=[0,0,v0*Math.cos(a),v0*Math.sin(a)],t=0,apex=0,vmax=v0;
+    const f=st=>{const sp=Math.hypot(st[2],st[3]);return [st[2],st[3],-cdrag*sp*st[2],-g-cdrag*sp*st[3]]};
+    const P=[0,0,0];
+    for(let i=0;i<400000;i++){
+      const n=rk4(f,s,t,h);
+      if(n[1]<0){const u=s[1]/(s[1]-n[1]);const tx=s[0]+(n[0]-s[0])*u,vimp=Math.hypot(s[2]+(n[2]-s[2])*u,s[3]+(n[3]-s[3])*u);P.push(t+h*u,tx,0);return {P:Float32Array.from(P),T:t+h*u,range:tx,apex,vimp,vmax}}
+      s=n;t+=h;if(s[1]>apex)apex=s[1];const sp=Math.hypot(s[2],s[3]);if(sp>vmax)vmax=sp;
+      if(i%5===0)P.push(t,s[0],s[1]);
+    }
+    return {P:Float32Array.from(P),T:t,range:s[0],apex,vimp:Math.hypot(s[2],s[3]),vmax,open:true};
+  }
+  function pendulum(g,L,th0,dur){
+    const h=.002;let s=[th0,0],t=0;const th=[],f=st=>[st[1],-(g/L)*Math.sin(st[0])],cross=[];let prev=s[0];
+    const nS=Math.ceil(dur/h);
+    for(let i=0;i<nS;i++){
+      if(i%5===0)th.push(s[0]);
+      const n=rk4(f,s,t,h);
+      if(prev<0&&n[0]>=0&&n[1]>0)cross.push(t+h*(-prev)/(n[0]-prev));
+      prev=n[0];s=n;t+=h;
+    }
+    let T=NaN;if(cross.length>=2)T=(cross[cross.length-1]-cross[0])/(cross.length-1);
+    return {th:Float32Array.from(th),dt:5*h,T};
+  }
+  /* circular orbit around mass with parameter mu (km^3/s^2) at radius a (km); velocity-Verlet; samples exactly one orbit */
+  function orbit(mu,a){
+    const T0=TAU*Math.sqrt(a*a*a/mu),N=2400,h=T0/N;let x=a,y=0,vx=0,vy=Math.sqrt(mu/a),t=0,ang=0;
+    const acc=(x,y)=>{const r2=x*x+y*y,r3=r2*Math.sqrt(r2);return [-mu*x/r3,-mu*y/r3]};
+    let [ax,ay]=acc(x,y);const X=[x],Y=[y];let Tm=NaN,prevAng=0;
+    for(let i=0;i<N*1.2&&isNaN(Tm);i++){
+      vx+=ax*h/2;vy+=ay*h/2;x+=vx*h;y+=vy*h;[ax,ay]=acc(x,y);vx+=ax*h/2;vy+=ay*h/2;t+=h;
+      let an=Math.atan2(y,x);if(an<0)an+=TAU;
+      if(prevAng>5&&an<1){const u=(TAU-prevAng)/((TAU-prevAng)+an);Tm=t-h+h*u;break}
+      prevAng=an;if(i<N){X.push(x);Y.push(y)}
+    }
+    return {X:Float64Array.from(X),Y:Float64Array.from(Y),h,Tm,T0,N:X.length};
+  }
+  function orbitPos(o,t){
+    const T=o.Tm||o.T0,u=((t%T)+T)%T/o.h;let i=Math.floor(u),f=u-i;const n=o.N;
+    const i0=i%n,i1=(i+1)%n;return [o.X[i0]+(o.X[i1]-o.X[i0])*f,o.Y[i0]+(o.Y[i1]-o.Y[i0])*f];
+  }
+  const nice=(v,d)=>{if(!isFinite(v))return '∞';const a=Math.abs(v);if(a>=1000)return Math.round(v).toLocaleString('en-US');if(a>=100)return String(Math.round(v*10)/10);if(a>=10)return String(Math.round(v*100)/100);if(a>=1)return String(Math.round(v*1000)/1000);if(a===0)return '0';return String(+v.toPrecision(3))};
+  const ratio=(w,b)=>{if(!isFinite(w)||!isFinite(b)||b===0)return '';const r=w/b;return '×'+(r>=100?Math.round(r):+r.toPrecision(3))};
+
+  /* ------------------------------------------------------------------ scenarios ------------------------------------------------------------------ */
+  const V0=20,ANG=45,PL=1,PTH=.5,DROP=10,JUMP=.5,MASS=60;
+  const CD_BALL=1.225*.4*.0043/(2*.145);   // baseball-like, in 1/m at sea level
+  const SC={};
+
+  SC.gravity={
+    name:'Gravity',
+    params:{gf:{label:'Gravity',unit:'× Earth',min:.02,max:40,log:true,v:.5}},
+    presets:[{l:'Moon',v:1.62/G0},{l:'Mars',v:3.71/G0},{l:'Half',v:.5},{l:'Double',v:2},{l:'Jupiter',v:24.79/G0}],
+    calc(P){
+      const gf=P.vals.gf,W=side=>{
+        const g=(side?gf:1)*G0,pr=throwBall(g,V0,ANG,0),pe=pendulum(g,PL,PTH,14);
+        return {g,pr,pe,drop:Math.sqrt(2*DROP/g)};
+      };
+      const B=W(0),X=W(1),m=[];
+      const row=(q,b,w,u)=>m.push({q,b,w,u});
+      row('Gravity',B.g,X.g,'m/s²');row('Weight of a '+MASS+' kg person',MASS*B.g,MASS*X.g,'N');
+      row('Throw range (20 m/s at 45°)',B.pr.range,X.pr.range,'m');row('Throw height',B.pr.apex,X.pr.apex,'m');row('Flight time',B.pr.T,X.pr.T,'s');
+      row('Pendulum period (1 m)',B.pe.T,X.pe.T,'s');row('Fall time from 10 m',B.drop,X.drop,'s');row('Jump height (0.5 m on Earth)',JUMP/1,JUMP/gf,'m');
+      if(P.vals.r){const r=P.vals.r;row('Escape velocity',11.186,11.186*r,'km/s');row('Mass (same density)',1,r*r*r,'× Earth');}
+      const chk=[],ra=V0*V0*Math.sin(2*ANG*DEG);
+      [['range',B.pr.range,ra/B.g],['range (what-if)',X.pr.range,ra/X.g]].forEach(([n,a,b])=>chk.push({n:'Throw '+n,sim:a,ref:b}));
+      const pf=(g,th)=>TAU*Math.sqrt(PL/g)*(1+th*th/16+11*th**4/3072);
+      chk.push({n:'Pendulum period (what-if)',sim:X.pe.T,ref:pf(X.g,PTH)});
+      const nrm=P.vals.r?'a ' +P.vals.r+'× wider Earth':'';
+      const ex=[];
+      ex.push('With gravity at '+nice(gf)+'× normal ('+nice(X.g)+' m/s²), the same 20 m/s throw at 45° travels '+nice(X.pr.range)+' m instead of '+nice(B.pr.range)+' m and stays in the air '+nice(X.pr.T)+' s instead of '+nice(B.pr.T)+' s. Range and height scale as 1/g.');
+      ex.push('A pendulum swings with period '+nice(X.pe.T)+' s instead of '+nice(B.pe.T)+' s (period goes as 1/√g), and a ball dropped from 10 m lands in '+nice(X.drop)+' s.');
+      ex.push('Your mass stays '+MASS+' kg, but your weight becomes '+nice(MASS*X.g)+' N instead of '+nice(MASS*B.g)+' N, so a jump that reaches 0.5 m on Earth would reach about '+nice(JUMP/gf)+' m.');
+      if(P.vals.r)ex.push('A planet '+P.vals.r+'× wider at the same density has '+P.vals.r+'× the surface gravity and '+nice(P.vals.r)+'× the escape velocity ('+nice(11.186*P.vals.r)+' km/s). Whether it could keep an atmosphere is a separate question.');
+      return {B,X,metrics:m,checks:chk,explain:ex.join(' '),short:ex[0],kind:'proj'};
+    }
+  };
+  SC.air={
+    name:'Air',
+    params:{k:{label:'Air density',unit:'× Earth',min:0,max:60,log:false,v:0}},
+    presets:[{l:'No air',v:0},{l:'Half',v:.5},{l:'Double',v:2},{l:'Thick ×10',v:10},{l:'Venus-like ×53',v:53}],
+    calc(P){
+      const k=P.vals.k,mk=kk=>throwBall(G0,40,40,CD_BALL*kk);
+      const B=mk(1),X=mk(k),m=[];
+      const row=(q,b,w,u)=>m.push({q,b,w,u});
+      row('Air density',1,k,'× Earth');row('Range (40 m/s at 40°)',B.range,X.range,'m');row('Height',B.apex,X.apex,'m');row('Flight time',B.T,X.T,'s');row('Landing speed',B.vimp,X.vimp,'m/s');
+      const th=40*DEG,vac=(40*40*Math.sin(2*th))/G0,chk=[];
+      if(k===0)chk.push({n:'Range in vacuum',sim:X.range,ref:vac});
+      chk.push({n:'Vacuum range formula vs simulation',sim:mk(0).range,ref:vac});
+      const ex='A baseball-sized ball thrown at 40 m/s and 40° goes '+nice(B.range)+' m in normal air. '+(k===0?'With no air it flies '+nice(X.range)+' m (the textbook v²·sin2θ/g), lands at '+nice(X.vimp)+' m/s and stays up '+nice(X.T)+' s.':'With air '+nice(k)+'× as dense it travels '+nice(X.range)+' m, peaks at '+nice(X.apex)+' m, and lands at '+nice(X.vimp)+' m/s. Drag grows with the square of speed, so fast throws lose the most.')+' Drag uses a baseball-like drag coefficient (Cd 0.4) and the ball size and mass are fixed.';
+      return {B:{pr:B},X:{pr:X},metrics:m,checks:chk,explain:ex,short:ex.split('. ')[0]+'.',kind:'proj'};
+    }
+  };
+  SC.moon={
+    name:'Moon',
+    params:{df:{label:'Moon distance',unit:'× today',min:.021,max:5,log:true,v:.5}},
+    presets:[{l:'Half',v:.5},{l:'Quarter',v:.25},{l:'Roche limit',v:ROCHE/MOON_A},{l:'Twice as far',v:2}],
+    calc(P){
+      const df=P.vals.df,mk=d=>{const a=MOON_A*d,o=orbit(MU_EM,a);return {d,a,o,T:o.Tm/DAY,Tf:TAU*Math.sqrt(a**3/MU_EM)/DAY,v:Math.sqrt(MU_EM/a),tide:1/d**3,size:Math.atan(3474.8/a)/DEG}};
+      const B=mk(1),X=mk(df),m=[];const row=(q,b,w,u)=>m.push({q,b,w,u});
+      row('Distance',B.a,X.a,'km');row('Orbit period (a "month")',B.T,X.T,'days');row('Orbital speed',B.v,X.v,'km/s');
+      row('Tidal force from the Moon',1,X.tide,'× today');row('Open-ocean lunar tide (rough)',.54,.54*X.tide,'m');row('Apparent size in the sky',B.size,X.size,'°');
+      const roche=X.a<ROCHE,touch=X.a<RE+RMOON;
+      m.push({q:'Would the Moon survive?',b:'yes',w:touch?'inside Earth':roche?'torn apart':'yes',u:'',text:true});
+      const chk=[{n:'Orbit period: simulation vs Kepler (today)',sim:B.T,ref:B.Tf},{n:'Orbit period: simulation vs Kepler (what-if)',sim:X.T,ref:X.Tf}];
+      const ex='At '+nice(X.a)+' km ('+nice(df)+'× today) the Moon would circle Earth every '+nice(X.T)+' days instead of '+nice(B.T)+' (Kepler: period ∝ distance^1.5) at '+nice(X.v)+' km/s.'
+        +' Tidal force goes as 1/distance³, so tides would be about '+nice(X.tide)+'× stronger: roughly '+nice(.54*X.tide)+' m of open-ocean tide instead of about half a metre, ignoring coastlines and ocean dynamics, so treat that figure as an order of magnitude.'
+        +' It would look '+nice(X.size)+'° wide instead of '+nice(B.size)+'°.'
+        +(touch?' At this distance it would be touching Earth.':roche?' That is inside the Roche limit (about '+nice(ROCHE)+' km for a Moon-like body), where Earth\'s tides overcome the Moon\'s own gravity and it would break apart into a ring.':' ');
+      return {B,X,metrics:m,checks:chk,explain:ex,short:ex.split('. ')[0]+'.',kind:'orbit-moon'};
+    }
+  };
+  SC.sun={
+    name:'Sun',
+    params:{af:{label:'Earth–Sun distance',unit:'AU',min:.1,max:40,log:true,v:2},Mf:{label:'Sun mass',unit:'× today',min:.3,max:3,log:true,v:1}},
+    presets:[{l:'Venus orbit',v:.723,k:'af'},{l:'Mars orbit',v:1.524,k:'af'},{l:'Jupiter orbit',v:5.203,k:'af'},{l:'Sun 2× mass',v:2,k:'Mf'}],
+    calc(P){
+      const af=P.vals.af,Mf=P.vals.Mf,mk=(a,M)=>{
+        const mu=MU_SUN*M,aKm=AU*a,o=orbit(mu,aKm),L=Math.pow(M,3.5),flux=L/(a*a),Teq=255*Math.pow(flux,.25),surf=Teq+33-273.15;
+        return {a,M,aKm,o,T:o.Tm/DAY,Tf:TAU*Math.sqrt(aKm**3/mu)/DAY,v:Math.sqrt(mu/aKm),L,flux,Teq,surf,life:10*Math.pow(M,-2.5)};
+      };
+      const B=mk(1,1),X=mk(af,Mf),m=[];const row=(q,b,w,u)=>m.push({q,b,w,u});
+      row('Year length',B.T,X.T,'days');row('Orbital speed',B.v,X.v,'km/s');if(Mf!==1)row('Sun brightness (rough)',1,X.L,'× today');
+      row('Sunlight reaching Earth',1,X.flux,'× today');row('Average surface temp (Earth-like air)',B.surf,X.surf,'°C');
+      m.push({q:'Liquid water possible?',b:'yes',w:X.surf>0&&X.surf<100?'yes':X.surf<=0?'frozen':'boiled away',u:'',text:true});
+      if(Mf!==1)row('Sun lifetime (rough)',B.life,X.life,'billion yr');
+      const chk=[{n:'Year length: simulation vs Kepler (today)',sim:B.T,ref:B.Tf},{n:'Year length: simulation vs Kepler (what-if)',sim:X.T,ref:X.Tf}];
+      const ex=(af!==1?'At '+nice(af)+' AU':'')+(af!==1&&Mf!==1?' with a Sun '+nice(Mf)+'× as massive,':af!==1?',':'With a Sun '+nice(Mf)+'× as massive,')+' a year would last '+nice(X.T)+' days instead of 365 (Kepler: T ∝ √(a³/M)), and the orbital speed would be '+nice(X.v)+' km/s.'
+        +' Sunlight would be '+nice(X.flux)+'× as strong, giving a no-atmosphere equilibrium of '+nice(X.Teq-273.15)+' °C, or about '+nice(X.surf)+' °C with an Earth-like greenhouse.'
+        +' This is a simple model: it keeps Earth\'s reflectivity and atmosphere fixed'+(Mf!==1?' and uses the rough main-sequence rule brightness ∝ mass^3.5':'')+', so real climate would differ.';
+      return {B,X,metrics:m,checks:chk,explain:ex,short:ex.split('. ')[0]+'.',kind:'orbit-sun'};
+    }
+  };
+
+  /* ------------------------------------------------------------------ UI ------------------------------------------------------------------ */
+  const CB='#5ee7ff',CW='#ffc24a';
+  const css=document.createElement('style');css.textContent=`
+  .v47{font:13px system-ui,sans-serif;color:#dff6ff;background:linear-gradient(160deg,#0b1626,#101a2e);border:1px solid #1e3a5a;border-radius:14px;padding:12px;max-width:760px}
+  .v47 .h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px}.v47 .t{font-weight:700;font-size:15px}.v47 .k{opacity:.7;font-size:12px}
+  .v47 .cv{display:flex;gap:8px;flex-wrap:wrap}.v47 .cv>div{flex:1 1 250px;min-width:0}.v47 canvas{width:100%;height:230px;display:block;border-radius:10px;background:#070e18;border:1px solid #17304c}
+  .v47 .ctl{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0 6px}.v47 .sl{flex:1 1 220px;font-size:12px}.v47 .sl input{width:100%}
+  .v47 button{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:999px;padding:4px 11px;font-size:12px;cursor:pointer}.v47 button:hover{background:#1d4468}
+  .v47 select{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:8px;padding:3px 6px;font-size:12px}
+  .v47 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
+  .v47 table{width:100%;border-collapse:collapse;font-size:12px;margin:8px 0}.v47 th,.v47 td{padding:4px 6px;text-align:right;border-bottom:1px solid #17304c}.v47 th:first-child,.v47 td:first-child{text-align:left}
+  .v47 th{opacity:.7;font-weight:600}.v47 td.b{color:${CB}}.v47 td.w{color:${CW};font-weight:600}.v47 td.r{opacity:.7}
+  .v47 .chk{font-size:12px;opacity:.9;margin:4px 0}.v47 .chk.bad{color:#ffb4a8}.v47 .ex{font-size:13px;line-height:1.5;margin-top:6px}
+  .v47 details{font-size:12px;opacity:.85}`;
+  document.head.appendChild(css);
+
+  const cards=new Set();
+  const mapVal=(p,s)=>p.log?p.min*Math.pow(p.max/p.min,s/1000):p.min+(p.max-p.min)*s/1000;
+  const unmap=(p,v)=>{v=clamp(v,p.min,p.max);return Math.round(1000*(p.log?Math.log(v/p.min)/Math.log(p.max/p.min):(v-p.min)/(p.max-p.min)))};
+  const fmtV=(p,v)=>nice(v)+' '+p.unit;
+  const cell=(m,k)=>{if(m.text)return esc2(m[k]);return nice(m[k])+(m.u?' '+esc2(m.u):'')};
+
+  function fillStatic(C){
+    const R=C.res,SCN=SC[C.P.id];
+    C.q('[data-r=tb]').innerHTML='<tr><th>Quantity</th><th>Real world</th><th>What if</th><th></th></tr>'+R.metrics.map(m=>'<tr><td>'+esc2(m.q)+'</td><td class="b">'+cell(m,'b')+'</td><td class="w">'+cell(m,'w')+'</td><td class="r">'+(m.text?'':ratio(m.w,m.b))+'</td></tr>').join('');
+    let worst=0;const lines=R.checks.map(c=>{const e=Math.abs(c.sim-c.ref)/Math.max(1e-12,Math.abs(c.ref));worst=Math.max(worst,e);return esc2(c.n)+': simulated '+nice(c.sim)+' · formula '+nice(c.ref)+' · difference '+(e*100<.001?'<0.001':(e*100).toPrecision(2))+'%'});
+    const ck=C.q('[data-r=chk]');ck.className='chk'+(worst>.01?' bad':'');
+    ck.innerHTML=(worst>.01?'⚠ simulation differs from the simple formula by up to ':'✓ simulation matches the textbook formula within ')+(worst*100<.01?'0.01':(worst*100).toPrecision(2))+'%'+'<details><summary>show checks</summary>'+lines.join('<br>')+'</details>';
+    C.q('[data-r=ex]').textContent=R.explain;
+    C.q('[data-r=k]').textContent=C.P.title||SCN.name;
+    const mx=Math.max(R.kind==='proj'?Math.max(R.B.pr.T,R.X.pr.T):0,0);
+    C.tscale=R.kind==='proj'?Math.max(1,mx/6):1;
+    C.rate=R.kind==='orbit-moon'||R.kind==='orbit-sun'?R.B.T/10:0;
+  }
+  function recalc(C){C.res=SC[C.P.id].calc(C.P);C.t=0;fillStatic(C)}
+
+  function build(P){
+    P={id:P.id,vals:Object.assign({},P.vals),title:P.title,name:P.name,planet:P.planet};
+    const S=SC[P.id];if(!S)return null;
+    const sl=Object.keys(S.params).map(k=>{const p=S.params[k];return '<div class="sl"><span data-r="lb-'+k+'"></span><input type="range" min="0" max="1000" data-k="'+k+'"></div>'}).join('');
+    const chips=S.presets.map((p,i)=>'<button data-p="'+i+'">'+esc2(p.l)+'</button>').join('');
+    const el=addMsg('bot v47msg','<div class="v47"><div class="h"><span class="t">🔮 What if…</span><span class="k" data-r="k"></span></div>'
+      +'<div class="cv"><div><canvas data-r="a"></canvas></div><div><canvas data-r="b"></canvas></div></div>'
+      +'<div class="ctl">'+sl+'</div><div class="chips">'+chips+'</div>'
+      +'<div class="ctl"><button data-a="pp">⏸ Pause</button><button data-a="rs">↻ Restart</button><label>Speed <select data-r="sp"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select></label><button data-a="say">🔊 Read</button></div>'
+      +'<table data-r="tb"></table><div data-r="chk"></div><div class="ex" data-r="ex"></div></div>');
+    const C={el,P,t:0,play:true,speed:1,vis:true,tscale:1,rate:0};
+    C.q=s=>el.querySelector(s);
+    C.cv=[C.q('[data-r=a]'),C.q('[data-r=b]')];
+    Object.keys(S.params).forEach(k=>{const p=S.params[k];if(P.vals[k]==null)P.vals[k]=p.v;
+      const inp=C.q('[data-k='+k+']');inp.value=unmap(p,P.vals[k]);
+      const upd=()=>{C.q('[data-r=lb-'+k+']').textContent=p.label+': '+fmtV(p,P.vals[k])};upd();
+      inp.addEventListener('input',()=>{P.vals[k]=mapVal(p,+inp.value);if(P.id==='gravity')delete P.vals.r;upd();recalc(C)});
+      C['sync_'+k]=()=>{inp.value=unmap(p,P.vals[k]);upd()};
+    });
+    el.addEventListener('click',e=>{
+      const b=e.target.closest('button');if(!b)return;
+      if(b.dataset.p!=null){const pr=S.presets[+b.dataset.p],k=pr.k||Object.keys(S.params)[0];P.vals[k]=pr.v;if(P.id==='gravity'){delete P.vals.r;P.title='gravity like '+pr.l}C['sync_'+k]();recalc(C)}
+      else if(b.dataset.a==='pp'){C.play=!C.play;b.textContent=C.play?'⏸ Pause':'▶ Play'}
+      else if(b.dataset.a==='rs')C.t=0;
+      else if(b.dataset.a==='say'){say(C.res.explain)}
+    });
+    C.q('[data-r=sp]').addEventListener('change',e=>{C.speed=+e.target.value});
+    try{const io=new IntersectionObserver(es=>{C.vis=es[0].isIntersecting});io.observe(el);C.io=io}catch(e){}
+    recalc(C);cards.add(C);start();return C;
+  }
+
+  /* ---------------- drawing ---------------- */
+  function setup(cv){const d=Math.min(2,window.devicePixelRatio||1),w=cv.clientWidth||300,h=cv.clientHeight||230;if(cv.width!==Math.round(w*d)||cv.height!==Math.round(h*d)){cv.width=Math.round(w*d);cv.height=Math.round(h*d)}const c=cv.getContext('2d');c.setTransform(d,0,0,d,0,0);return {c,w,h}}
+  function label(c,txt,x,y,col,al){c.fillStyle=col;c.textAlign=al||'left';c.font='11px system-ui,sans-serif';c.fillText(txt,x,y)}
+  function drawProj(C,side,ts){
+    const {c,w,h}=setup(C.cv[side]),R=C.res,Wd=side?R.X:R.B,col=side?CW:CB;
+    c.clearRect(0,0,w,h);
+    const maxR=Math.max(R.B.pr.range,R.X.pr.range,1e-6),maxH=Math.max(R.B.pr.apex,R.X.pr.apex,1e-6);
+    const sc=Math.min((w-44)/maxR,(h-84)/maxH),x0=22,y0=h-26;
+    c.strokeStyle='#27425f';c.beginPath();c.moveTo(0,y0);c.lineTo(w,y0);c.stroke();
+    const P=Wd.pr.P,n=P.length/3;
+    c.strokeStyle=col;c.globalAlpha=.9;c.lineWidth=2;c.beginPath();c.moveTo(x0,y0);
+    let bx=x0,by=y0;
+    for(let i=0;i<n;i++){
+      const t=P[i*3];
+      if(t>ts){ if(i>0){const t0=P[i*3-3],u=(ts-t0)/(t-t0);bx=x0+(P[i*3-2]+(P[i*3+1]-P[i*3-2])*u)*sc;by=y0-(P[i*3-1]+(P[i*3+2]-P[i*3-1])*u)*sc} c.lineTo(bx,by);break}
+      bx=x0+P[i*3+1]*sc;by=y0-P[i*3+2]*sc;c.lineTo(bx,by);
+    }
+    c.stroke();c.globalAlpha=1;c.lineWidth=1;
+    c.fillStyle=col;c.shadowColor=col;c.shadowBlur=10;c.beginPath();c.arc(bx,by,5,0,TAU);c.fill();c.shadowBlur=0;
+    c.setLineDash([3,4]);c.strokeStyle='#4a6a8a';const ay=y0-Wd.pr.apex*sc;c.beginPath();c.moveTo(x0,ay);c.lineTo(x0+maxR*sc*.5,ay);c.stroke();
+    c.beginPath();c.moveTo(x0+Wd.pr.range*sc,y0);c.lineTo(x0+Wd.pr.range*sc,y0-14);c.stroke();c.setLineDash([]);
+    label(c,'height '+nice(Wd.pr.apex)+' m',x0+4,ay-4,col);label(c,'range '+nice(Wd.pr.range)+' m',Math.min(w-4,x0+Wd.pr.range*sc),y0+14,col,'right');
+    label(c,side?'WHAT IF':'REAL WORLD',8,15,col);
+    if(R.B.pe){ // pendulum inset
+      const th=Wd.pe.th,i=Math.floor(ts/Wd.pe.dt)%th.length,px=w-34,py=24,L=34,a=th[i];
+      c.strokeStyle='#4a6a8a';c.beginPath();c.moveTo(px-12,py);c.lineTo(px+12,py);c.stroke();
+      c.strokeStyle=col;c.beginPath();c.moveTo(px,py);c.lineTo(px+L*Math.sin(a),py+L*Math.cos(a));c.stroke();
+      c.fillStyle=col;c.beginPath();c.arc(px+L*Math.sin(a),py+L*Math.cos(a),4,0,TAU);c.fill();
+      label(c,'T '+nice(Wd.pe.T)+' s',px,py+L+14,col,'center');
+    }
+  }
+  function drawOrbit(C,side,ts){
+    const {c,w,h}=setup(C.cv[side]),R=C.res,Wd=side?R.X:R.B,col=side?CW:CB,sun=R.kind==='orbit-sun';
+    c.clearRect(0,0,w,h);const cx=w/2,cy=h/2;
+    const rmax=sun?Math.max(R.B.aKm,R.X.aKm)*1.15:Math.max(R.B.a,R.X.a)*1.12,px=(Math.min(w,h)/2-16)/rmax,ra=sun?Wd.aKm:Wd.a;
+    if(sun){
+      const L=Wd.L,hz0=.95*Math.sqrt(L)*AU*px,hz1=1.37*Math.sqrt(L)*AU*px;
+      c.fillStyle='rgba(90,255,150,.10)';c.beginPath();c.arc(cx,cy,hz1,0,TAU);c.arc(cx,cy,hz0,0,TAU,true);c.fill();
+    }else{
+      c.strokeStyle='rgba(255,90,90,.7)';c.setLineDash([2,3]);c.beginPath();c.arc(cx,cy,Math.max(2,ROCHE*px),0,TAU);c.stroke();c.setLineDash([]);
+    }
+    c.strokeStyle='rgba(120,160,200,.3)';c.beginPath();c.arc(cx,cy,ra*px,0,TAU);c.stroke();
+    if(side){c.setLineDash([2,4]);c.strokeStyle='rgba(94,231,255,.35)';c.beginPath();c.arc(cx,cy,(sun?R.B.aKm:R.B.a)*px,0,TAU);c.stroke();c.setLineDash([])}
+    // central body
+    if(sun){const rs=5+5*Math.cbrt(Wd.M);const g=c.createRadialGradient(cx,cy,0,cx,cy,rs*2.4);g.addColorStop(0,'#fff6c8');g.addColorStop(.35,'#ffd04a');g.addColorStop(1,'rgba(255,160,40,0)');c.fillStyle=g;c.beginPath();c.arc(cx,cy,rs*2.4,0,TAU);c.fill()}
+    else{c.fillStyle='#3a8cff';c.shadowColor='#3a8cff';c.shadowBlur=8;c.beginPath();c.arc(cx,cy,Math.max(3,RE*px),0,TAU);c.fill();c.shadowBlur=0}
+    // trail + body
+    const T=Wd.o.Tm||Wd.o.T0,tt=ts*DAY,span=T*.28;
+    c.lineWidth=2;for(let k=0;k<36;k++){const a=orbitPos(Wd.o,tt-span*k/36),b=orbitPos(Wd.o,tt-span*(k+1)/36);c.strokeStyle=col;c.globalAlpha=1-k/36;c.beginPath();c.moveTo(cx+a[0]*px,cy-a[1]*px);c.lineTo(cx+b[0]*px,cy-b[1]*px);c.stroke()}
+    c.globalAlpha=1;c.lineWidth=1;
+    const p=orbitPos(Wd.o,tt),bx=cx+p[0]*px,by=cy-p[1]*px;
+    if(!sun&&Wd.a<ROCHE&&Wd.a>RE+RMOON){for(let k=0;k<16;k++){const a=k/16*TAU+ts*3;c.fillStyle='#bbb';c.beginPath();c.arc(bx+Math.cos(a)*6,by+Math.sin(a)*6*.5,1.6,0,TAU);c.fill()}}
+    else{c.fillStyle=sun?'#4fb0ff':'#d8d8d8';c.shadowColor=col;c.shadowBlur=9;c.beginPath();c.arc(bx,by,sun?4:3.2,0,TAU);c.fill();c.shadowBlur=0}
+    label(c,side?'WHAT IF':'REAL WORLD',8,15,col);
+    label(c,sun?nice(Wd.T)+' day year':nice(Wd.T)+' day month',8,h-8,col);
+    if(sun)label(c,'green ring = liquid-water zone',w-8,h-8,'#7dffb5','right');
+    else{ // tide inset
+      const ix=34,iy=h-40,e=Math.min(10,3*Math.log2(1+Wd.tide)),ang=Math.atan2(-p[1],p[0]);
+      c.save();c.translate(ix,iy);c.rotate(ang);c.fillStyle='#1c4f9c';c.beginPath();c.ellipse(0,0,15+e,15-e*.45,0,0,TAU);c.fill();c.fillStyle='#4f8a4a';c.beginPath();c.arc(0,0,11,0,TAU);c.fill();c.restore();
+      label(c,'tide ×'+nice(Wd.tide),ix+24,iy+4,col);
+    }
+  }
+  let raf=0,last=0;
+  function frame(now){
+    raf=0;const dt=Math.min(.1,(now-last)/1000||0);last=now;let any=0;
+    cards.forEach(C=>{
+      if(!document.body.contains(C.el)){if(C.io)C.io.disconnect();cards.delete(C);return}
+      if(!C.vis)return;any=1;
+      const R=C.res;
+      if(C.play)C.t+=dt*C.speed;
+      try{
+        if(R.kind==='proj'){const loop=7;if(C.t>loop)C.t=0;const ts=Math.min(C.t,6.2)*C.tscale;drawProj(C,0,ts);drawProj(C,1,ts)}
+        else{const ts=C.t*C.rate;drawOrbit(C,0,ts);drawOrbit(C,1,ts)}
+      }catch(e){console.error('PACK 47 draw',e);C.play=false}
+    });
+    if(cards.size)raf=requestAnimationFrame(frame);
+  }
+  function start(){if(!raf){last=performance.now();raf=requestAnimationFrame(frame)}}
+
+  /* ---------------- chat ---------------- */
+  function open(P){
+    const C=build(P);if(!C)return null;
+    try{window.V36&&0}catch(e){}
+    setTimeout(()=>say(C.res.short+' '+C.res.explain.slice(C.res.short.length,C.res.short.length+220)),200);
+    return C;
+  }
+  const _route47=route;
+  route=async function(t){
+    const s=String(t).trim();
+    if(s.length<220){
+      let P=null;try{P=parse(s)}catch(e){console.error('PACK 47 parse',e)}
+      if(P){try{open(P);return true}catch(e){console.error('PACK 47',e);botSay('⚠ '+(e.message||e),{silent:true});return true}}
+    }
+    return _route47(t);
+  };
+  window.V47={version:47,parse,SC,calc:P=>SC[P.id].calc(P),open,cards,orbit,throwBall,pendulum};
+  console.log('PACK 47 loaded: What-If Simulator');
+})()}catch(e){console.error('PACK 47 failed:',e)}
+/* ================= END PACK 47 ================= */
+ /* ================= PACK 48: Air Writing (write letters, words and equations in the air with your finger) ================= */
+/* Paste anywhere after your other packs, before the closing script tag.                                                     */
+/* Say "air writing" (or "write in the air"). Allow the camera, then:                                                       */
+/*   ☝ point with ONE finger (index up, other fingers folded) = pen DOWN, you are writing                                   */
+/*   🖐 open hand / fist / any other pose = pen UP                                                                          */
+/*   pause ~1.5 s after the last stroke = Vision reads it (or press Read now)                                               */
+/*   ✊ hold a fist 1 s = clear   ·   👍 hold thumbs-up 0.7 s = send the last result to the chat                              */
+/* Reading uses your vision model (handles words and equations). If it is offline, a built-in offline reader recognises      */
+/* single digits and + − × ÷ = / ( ), and you can teach it any letter or symbol with "Learn this".                           */
+try{(function(){
+  if(window.__pack48)return;window.__pack48=1;
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),TAU=Math.PI*2;
+  const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const say=t=>{try{const T=window.V35&&V35.TTS;if(T&&T.on)return T.say(t,{force:false,max:300})}catch(e){}};
+  const MP_VER='0.10.14',MP_BASE='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@',MODEL='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+  const OPT=Object.assign({mode:'text',auto:true,pause:1.5},(()=>{try{return JSON.parse(store.get('v48opts','{}'))||{}}catch(e){return {}}})());
+  const saveOpt=()=>{try{store.set('v48opts',JSON.stringify(OPT))}catch(e){}};
+
+  /* ------------------------------------------------------------------ pose ------------------------------------------------------------------ */
+  function pose(lm){
+    const d=(a,b)=>Math.hypot(lm[a].x-lm[b].x,lm[a].y-lm[b].y),s=d(0,9)||1e-6;
+    const ext=[[8,6],[12,10],[16,14],[20,18]].map(([t,p])=>d(t,0)>d(p,0)*1.08);
+    const n=ext.filter(Boolean).length;
+    const thumbUp=!ext[0]&&!ext[1]&&!ext[2]&&!ext[3]&&lm[4].y<lm[3].y&&lm[4].y<lm[0].y-s*.7&&lm[4].y<lm[5].y-s*.25;
+    if(thumbUp)return 'thumbsup';
+    if(ext[0]&&!ext[1]&&!ext[2]&&!ext[3])return 'point';
+    if(n===0)return 'fist';
+    if(n>=4)return 'open';
+    return 'other';
+  }
+
+  /* ------------------------------------------------------------------ safe maths ------------------------------------------------------------------ */
+  function evalMath(src){
+    let s=String(src||'').replace(/[×·]/g,'*').replace(/÷/g,'/').replace(/−|–|—/g,'-').replace(/\s+/g,'').replace(/=+\??$/,'').replace(/\^/g,'**').replace(/(\d|\))\(/g,'$1*(').replace(/\)(\d)/g,')*$1');
+    if(!s||/[^0-9+\-*/().]/.test(s))return null;
+    /* tiny recursive-descent parser: + - * / ** unary minus, parentheses */
+    let i=0;const peek=()=>s[i];
+    function num(){const m=s.slice(i).match(/^\d+(\.\d+)?|^\.\d+/);if(!m)throw 0;i+=m[0].length;return +m[0]}
+    function prim(){if(peek()==='('){i++;const v=add();if(peek()!==')')throw 0;i++;return v}if(peek()==='-'){i++;return -prim()}if(peek()==='+'){i++;return prim()}return num()}
+    function pow(){let v=prim();if(s.substr(i,2)==='**'){i+=2;const e=pow();v=Math.pow(v,e)}return v}
+    function mul(){let v=pow();for(;;){if(peek()==='*'&&s[i+1]!=='*'){i++;v*=pow()}else if(peek()==='/'){i++;v/=pow()}else return v}}
+    function add(){let v=mul();for(;;){if(peek()==='+'){i++;v+=mul()}else if(peek()==='-'){i++;v-=mul()}else return v}}
+    try{const v=add();if(i!==s.length||!isFinite(v))return null;return Math.round(v*1e9)/1e9}catch(e){return null}
+  }
+
+  /* ------------------------------------------------------------------ offline reader: $P point-cloud recogniser ------------------------------------------------------------------ */
+  const NPT=40;
+  const arc=(cx,cy,rx,ry,a0,a1,n=14)=>{const o=[];for(let i=0;i<=n;i++){const a=(a0+(a1-a0)*i/n)*Math.PI/180;o.push([cx+rx*Math.cos(a),cy+ry*Math.sin(a)])}return o};
+  /* each symbol: list of variants; a variant is a list of strokes; a stroke is a list of [x,y] (box 0..1, y down) */
+  const T0={
+    '0':[[arc(.5,.5,.4,.5,-90,270,20)]],
+    '1':[[[[.3,.25],[.55,0],[.55,1]]],[[[.5,0],[.5,1]]]],
+    '2':[[arc(.5,.28,.4,.28,-170,20,10).concat([[.1,1],[.95,1]])]],
+    '3':[[arc(.5,.26,.38,.26,-150,90,10).concat(arc(.5,.74,.42,.26,-90,150,12))]],
+    '4':[[[[.65,0],[.05,.68],[.95,.68]],[[.68,.3],[.68,1]]]],
+    '5':[[[[.88,0],[.2,0],[.12,.45]].concat(arc(.48,.68,.42,.32,-140,150,14))]],
+    '6':[[[[.75,0],[.4,.15],[.15,.55]].concat(arc(.5,.7,.35,.3,180,540,16))]],
+    '7':[[[[.05,0],[.95,0],[.4,1]]]],
+    '8':[[arc(.5,.27,.3,.25,0,360,14),arc(.5,.74,.38,.26,0,360,16)]],
+    '9':[[arc(.5,.3,.36,.3,0,360,16),[[.86,.3],[.82,.7],[.5,1]]]],
+    '+':[[[[.5,.1],[.5,.9]],[[.1,.5],[.9,.5]]]],
+    '-':[[[[.05,.5],[.95,.5]]]],
+    '×':[[[[.1,.1],[.9,.9]],[[.9,.1],[.1,.9]]]],
+    '÷':[[[[.05,.5],[.95,.5]],[[.5,.12],[.5,.17]],[[.5,.83],[.5,.88]]]],
+    '=':[[[[.1,.35],[.9,.35]],[[.1,.65],[.9,.65]]]],
+    '/':[[[[.8,0],[.2,1]]]],
+    '(':[[[[.7,0],[.35,.3],[.3,.5],[.35,.7],[.7,1]]]],
+    ')':[[[[.3,0],[.65,.3],[.7,.5],[.65,.7],[.3,1]]]]
+  };
+  /* strokes: array of arrays of [x,y] -> flat points [{x,y,id}] */
+  const flat=S=>{const o=[];S.forEach((s,id)=>s.forEach(p=>o.push({x:p[0],y:p[1],id})));return o};
+  function norm(pts,n=NPT){
+    if(!pts.length)return [];
+    /* resample along path (jumps between strokes cost nothing) */
+    let L=0;for(let i=1;i<pts.length;i++)if(pts[i].id===pts[i-1].id)L+=Math.hypot(pts[i].x-pts[i-1].x,pts[i].y-pts[i-1].y);
+    if(L<1e-9){return Array.from({length:n},()=>({x:0,y:0,id:0}))}
+    const I=L/(n-1),P=[{x:pts[0].x,y:pts[0].y,id:pts[0].id}];let D=0;const q=pts.map(p=>({x:p.x,y:p.y,id:p.id}));
+    for(let i=1;i<q.length;i++){
+      if(q[i].id!==q[i-1].id)continue;
+      let d=Math.hypot(q[i].x-q[i-1].x,q[i].y-q[i-1].y);
+      while(D+d>=I&&d>0){const t=(I-D)/d,nx=q[i-1].x+t*(q[i].x-q[i-1].x),ny=q[i-1].y+t*(q[i].y-q[i-1].y);P.push({x:nx,y:ny,id:q[i].id});q[i-1]={x:nx,y:ny,id:q[i].id};d=Math.hypot(q[i].x-nx,q[i].y-ny);D=0}
+      D+=d;
+    }
+    while(P.length<n)P.push({x:q[q.length-1].x,y:q[q.length-1].y,id:q[q.length-1].id});
+    P.length=n;
+    let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;P.forEach(p=>{x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);y0=Math.min(y0,p.y);y1=Math.max(y1,p.y)});
+    const mx=Math.max(x1-x0,y1-y0,1e-9),sw=Math.max(x1-x0,.3*mx),sh=Math.max(y1-y0,.3*mx);P.forEach(p=>{p.x=(p.x-x0)/sw;p.y=(p.y-y0)/sh});
+    let cx=0,cy=0;P.forEach(p=>{cx+=p.x;cy+=p.y});cx/=n;cy/=n;P.forEach(p=>{p.x-=cx;p.y-=cy});
+    return P;
+  }
+  function cloudDist(a,b,start){
+    const n=a.length,u=new Array(n).fill(false);let sum=0,i=start;
+    do{let m=1e9,j=-1;for(let k=0;k<n;k++)if(!u[k]){const d=Math.hypot(a[i].x-b[k].x,a[i].y-b[k].y);if(d<m){m=d;j=k}}u[j]=true;sum+=(1-((i-start+n)%n)/n)*m;i=(i+1)%n}while(i!==start);
+    return sum;
+  }
+  const pdist=(a,b)=>{const st=Math.max(1,Math.floor(Math.pow(a.length,.5)));let m=1e9;for(let i=0;i<a.length;i+=st)m=Math.min(m,cloudDist(a,b,i),cloudDist(b,a,i));return m};
+  let TPL=null;
+  function templates(){
+    if(TPL)return TPL;TPL=[];
+    Object.keys(T0).forEach(k=>T0[k].forEach(v=>TPL.push({l:k,p:norm(flat(v))})));
+    try{const L=JSON.parse(store.get('v48learn','{}'))||{};Object.keys(L).forEach(k=>L[k].forEach(p=>TPL.push({l:k,p,learned:1})))}catch(e){}
+    return TPL;
+  }
+  function recognizeLocal(strokes){
+    const pts=flat(strokes.map(s=>s.map(p=>[p.x,p.y])));if(pts.length<4)return null;
+    const c=norm(pts),R={};
+    templates().forEach(t=>{const d=pdist(c,t.p)*(t.learned?.8:1);if(!(t.l in R)||d<R[t.l])R[t.l]=d});
+    const rank=Object.keys(R).map(l=>({l,d:R[l]})).sort((a,b)=>a.d-b.d);
+    return rank.length?{text:rank[0].l,d:rank[0].d,alt:rank.slice(1,3).map(r=>r.l),kind:'symbol',offline:true}:null;
+  }
+  function learn(label,strokes){
+    label=String(label||'').trim().slice(0,3);if(!label)return false;
+    const pts=flat(strokes.map(s=>s.map(p=>[p.x,p.y])));if(pts.length<4)return false;
+    let L={};try{L=JSON.parse(store.get('v48learn','{}'))||{}}catch(e){}
+    (L[label]=L[label]||[]).push(norm(pts).map(p=>({x:+p.x.toFixed(4),y:+p.y.toFixed(4),id:p.id})));if(L[label].length>8)L[label].shift();
+    try{store.set('v48learn',JSON.stringify(L))}catch(e){return false}
+    TPL=null;return true;
+  }
+
+  /* ------------------------------------------------------------------ state ------------------------------------------------------------------ */
+  const W=340,Hh=255;
+  const S={on:false,loading:false,stream:null,video:null,hl:null,panel:null,cv:null,ctx:null,strokes:[],cur:null,pose:'none',poseT0:0,fired:false,
+    downN:0,upN:0,last:null,penUpAt:0,done:false,busy:false,results:[],lastResult:null,errN:0};
+  const css=document.createElement('style');css.textContent=`
+  #v48{position:fixed;right:12px;bottom:12px;width:${W+20}px;z-index:9997;background:linear-gradient(160deg,#0b1626,#101a2e);color:#dff6ff;border:1px solid #1e3a5a;border-radius:14px;padding:10px;font:12px system-ui,sans-serif;box-shadow:0 10px 40px #000a}
+  #v48 .h{display:flex;align-items:center;gap:8px;margin-bottom:6px}#v48 .h b{font-size:13px}#v48 .h .s{opacity:.75;flex:1;font-size:11px}
+  #v48 .box{position:relative;width:${W}px;height:${Hh}px;border-radius:10px;overflow:hidden;background:#05090f;border:1px solid #17304c}
+  #v48 video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:.55}
+  #v48 canvas{position:absolute;inset:0;width:100%;height:100%}
+  #v48 .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;align-items:center}
+  #v48 button{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}#v48 button:hover{background:#1d4468}
+  #v48 select,#v48 input[type=text]{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:8px;padding:3px 6px;font-size:12px}
+  #v48 .res{margin-top:7px;max-height:150px;overflow:auto}
+  #v48 .it{border-top:1px solid #17304c;padding:5px 0}#v48 .it .tx{font-size:15px;font-weight:600;color:#7df3ff;word-break:break-word}#v48 .it .an{color:#ffc24a;font-size:13px}#v48 .it .mt{opacity:.65;font-size:11px}
+  #v48 .hint{opacity:.7;font-size:11px;margin-top:5px;line-height:1.4}`;
+  document.head.appendChild(css);
+
+  function panel(){
+    if(S.panel&&document.body.contains(S.panel))return S.panel;
+    const p=document.createElement('div');p.id='v48';
+    p.innerHTML='<div class="h"><b>✍ Air Writing</b><span class="s" data-r="s">Camera off</span><button data-a="x" title="Close">✕</button></div>'
+      +'<div class="box"><video data-r="v" muted playsinline></video><canvas data-r="c" width="'+W+'" height="'+Hh+'"></canvas></div>'
+      +'<div class="row"><button data-a="cam">▶ Start camera</button><button data-a="read">Read now</button><button data-a="undo">↶ Undo</button><button data-a="clr">Clear</button></div>'
+      +'<div class="row"><label>Reads <select data-r="mode"><option value="text">text / words</option><option value="math">maths</option><option value="char">one character</option></select></label>'
+      +'<label><input type="checkbox" data-r="auto"> auto-read after pause</label></div>'
+      +'<div class="res" data-r="res"></div>'
+      +'<div class="hint">☝ one finger up = pen down · any other pose = pen up · ✊ hold = clear · 👍 hold = send to chat</div>';
+    document.body.appendChild(p);S.panel=p;
+    S.cv=p.querySelector('[data-r=c]');S.ctx=S.cv.getContext('2d');S.video=p.querySelector('[data-r=v]');
+    const m=p.querySelector('[data-r=mode]'),a=p.querySelector('[data-r=auto]');m.value=OPT.mode;a.checked=!!OPT.auto;
+    m.onchange=()=>{OPT.mode=m.value;saveOpt()};a.onchange=()=>{OPT.auto=a.checked;saveOpt()};
+    p.addEventListener('click',e=>{
+      const b=e.target.closest('button');if(!b)return;const k=b.dataset.a;
+      if(k==='x')stop(true);else if(k==='cam')S.on?stop(false):start();
+      else if(k==='read')recognize();else if(k==='undo'){S.strokes.pop();S.done=false;draw()}
+      else if(k==='clr')clearInk();
+      else if(k==='send'){sendChat(+b.dataset.i)}else if(k==='ins'){insertChat(+b.dataset.i)}
+      else if(k==='solve'){const r=S.results[+b.dataset.i];if(r)runChat('solve '+r.text)}
+      else if(k==='learn'){const i=+b.dataset.i,r=S.results[i],inp=p.querySelector('[data-r=lbl'+i+']');if(r&&r.strokes&&inp&&learn(inp.value,r.strokes)){toast('Learned “'+inp.value+'”. I will recognise it offline now.');r.text=inp.value;renderRes()}else toast('Type the correct character first.')}
+    });
+    return p;
+  }
+  const status=t=>{if(S.panel){const e=S.panel.querySelector('[data-r=s]');if(e)e.textContent=t}};
+
+  /* ------------------------------------------------------------------ camera + tracking ------------------------------------------------------------------ */
+  async function loadMP(){
+    if(S.hl)return S.hl;let mod=null,err=null,ver=MP_VER;
+    for(const v of [MP_VER,'latest']){try{status('Loading hand tracking…');mod=await import(MP_BASE+v+'/vision_bundle.mjs');ver=v;break}catch(e){err=e}}
+    if(!mod)throw new Error('could not download the hand-tracking library (needs internet the first time)');
+    const files=await mod.FilesetResolver.forVisionTasks(MP_BASE+ver+'/wasm');status('Loading the hand model…');let hl=null;
+    for(const dev of ['GPU','CPU']){try{hl=await mod.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate:dev},runningMode:'VIDEO',numHands:1,minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.5});break}catch(e){err=e}}
+    if(!hl)throw new Error('could not load the hand model');
+    S.hl=hl;return hl;
+  }
+  let lastVT=-1;
+  function loop(){
+    if(!S.on)return;
+    try{
+      const v=S.video;
+      if(v.readyState>=2&&v.currentTime!==lastVT&&S.hl){
+        lastVT=v.currentTime;const r=S.hl.detectForVideo(v,performance.now());
+        feed((r&&r.landmarks&&r.landmarks[0])||null,performance.now()/1000);
+      }else tick(performance.now()/1000);
+    }catch(e){console.error('PACK 48 loop',e);if(++S.errN>20){stop(false);status('Stopped after errors')}}
+    requestAnimationFrame(loop);
+  }
+  async function start(){
+    if(S.on||S.loading)return true;S.loading=true;panel();
+    try{
+      try{if(window.V44&&V44.stop)V44.stop()}catch(e){}      /* one camera user at a time: hand-control cursor would click things while you write */
+      if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('this browser cannot open the camera here (needs https or localhost)');
+      status('Asking for the camera…');
+      S.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+      S.video.srcObject=S.stream;await S.video.play().catch(()=>{});
+      await loadMP();S.on=true;S.loading=false;S.errN=0;status('Point one finger and write');
+      panel().querySelector('[data-a=cam]').textContent='■ Stop camera';loop();return true;
+    }catch(e){
+      S.loading=false;stop(false);
+      const m=/denied|NotAllowed|Permission/i.test((e.name||'')+(e.message||''))?'Camera permission was refused. Allow it in the address bar and try again.':/NotFound|Devices/i.test((e.name||'')+(e.message||''))?'No camera was found.':String(e.message||e);
+      status(m);addMsg('bot','<div class="cap">Air writing could not start: '+esc2(m)+'</div>');return false;
+    }
+  }
+  function stop(close){
+    S.on=false;if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}
+    if(S.video)S.video.srcObject=null;
+    if(S.panel){const b=S.panel.querySelector('[data-a=cam]');if(b)b.textContent='▶ Start camera';status('Camera off');if(close){S.panel.remove();S.panel=null}}
+  }
+
+  /* ------------------------------------------------------------------ pen logic ------------------------------------------------------------------ */
+  /* lm = 21 normalised landmarks (unmirrored) or null. Writes in mirrored screen coordinates so text reads the right way round. */
+  function feed(lm,t){
+    let p='none';
+    if(lm){p=pose(lm)}
+    if(p!==S.pose){S.pose=p;S.poseT0=t;S.fired=false}
+    const held=t-S.poseT0;
+    if(p==='point'&&lm){
+      S.upN=0;S.downN++;
+      const x=clamp(((1-lm[8].x)-.12)/.76,0,1)*W,y=clamp((lm[8].y-.08)/.8,0,1)*Hh;
+      if(S.downN>=2){
+        if(!S.cur){if(S.done){S.strokes=[];S.done=false}S.cur=[];S.strokes.push(S.cur);S.last=null}
+        const q=S.last?{x:S.last.x+(x-S.last.x)*.55,y:S.last.y+(y-S.last.y)*.55}:{x,y};
+        if(!S.last||Math.hypot(q.x-S.last.x,q.y-S.last.y)>1.2){S.cur.push({x:q.x,y:q.y,t});S.last=q}
+        S.hov=q;
+      }
+      S.penUpAt=t;
+    }else{
+      S.downN=0;S.upN++;
+      if(S.cur&&S.upN>=3){if(S.cur.length<3)S.strokes.pop();S.cur=null;S.last=null;S.penUpAt=t}
+      if(lm){S.hov={x:clamp(((1-lm[8].x)-.12)/.76,0,1)*W,y:clamp((lm[8].y-.08)/.8,0,1)*Hh}}else S.hov=null;
+      if(p==='fist'&&held>1&&!S.fired){S.fired=true;clearInk();status('Cleared')}
+      if(p==='thumbsup'&&held>.7&&!S.fired){S.fired=true;if(S.results.length)sendChat(0)}
+    }
+    tick(t);
+  }
+  function tick(t){
+    if(!S.cur&&S.strokes.length&&!S.done&&!S.busy&&OPT.auto&&S.penUpAt&&t-S.penUpAt>OPT.pause&&S.on)recognize();
+    draw();
+  }
+  function clearInk(){S.strokes=[];S.cur=null;S.last=null;S.done=false;draw()}
+  function draw(){
+    const c=S.ctx;if(!c)return;c.clearRect(0,0,W,Hh);
+    c.lineCap='round';c.lineJoin='round';
+    c.strokeStyle='rgba(94,231,255,.25)';c.setLineDash([4,5]);c.strokeRect(W*.04,Hh*.04,W*.92,Hh*.92);c.setLineDash([]);
+    const col=S.done?'#7dffb5':'#5ee7ff';
+    S.strokes.forEach(s=>{
+      if(s.length<2)return;
+      c.shadowColor=col;c.shadowBlur=12;c.strokeStyle=col;c.lineWidth=4;c.beginPath();c.moveTo(s[0].x,s[0].y);
+      for(let i=1;i<s.length-1;i++){const mx=(s[i].x+s[i+1].x)/2,my=(s[i].y+s[i+1].y)/2;c.quadraticCurveTo(s[i].x,s[i].y,mx,my)}
+      c.lineTo(s[s.length-1].x,s[s.length-1].y);c.stroke();c.shadowBlur=0;
+    });
+    if(S.hov){c.strokeStyle=S.cur?'#7dffb5':'#ffb347';c.lineWidth=2;c.beginPath();c.arc(S.hov.x,S.hov.y,S.cur?7:11,0,TAU);c.stroke()}
+    if(S.busy){c.fillStyle='#ffc24a';c.font='13px system-ui';c.fillText('Reading…',10,20)}
+  }
+
+  /* ------------------------------------------------------------------ reading ------------------------------------------------------------------ */
+  function inkImage(strokes){
+    let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;strokes.forEach(s=>s.forEach(p=>{x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);y0=Math.min(y0,p.y);y1=Math.max(y1,p.y)}));
+    const w0=Math.max(x1-x0,1),h0=Math.max(y1-y0,1),pad=.18*Math.max(w0,h0,40),sc=Math.min(900/(w0+2*pad),420/(h0+2*pad),6);
+    const cw=Math.max(160,Math.round((w0+2*pad)*sc)),ch=Math.max(160,Math.round((h0+2*pad)*sc));
+    const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;const c=cv.getContext('2d');
+    c.fillStyle='#fff';c.fillRect(0,0,cw,ch);c.strokeStyle='#000';c.lineCap='round';c.lineJoin='round';c.lineWidth=Math.max(5,Math.min(cw,ch)*.045);
+    const ox=(cw-w0*sc)/2,oy=(ch-h0*sc)/2;
+    strokes.forEach(s=>{c.beginPath();s.forEach((p,i)=>{const X=ox+(p.x-x0)*sc,Y=oy+(p.y-y0)*sc;i?c.lineTo(X,Y):c.moveTo(X,Y)});if(s.length===1)c.lineTo(ox+(s[0].x-x0)*sc+.1,oy+(s[0].y-y0)*sc);c.stroke()});
+    return cv.toDataURL('image/png');
+  }
+  const PROMPT={
+    text:'This image shows handwriting that a person traced in the air with a fingertip, so it is shaky and unevenly spaced. Transcribe exactly what was written (letters, digits, words, symbols). Do not correct spelling and do not add words. ',
+    math:'This image shows a mathematical expression or equation that a person traced in the air with a fingertip, so it is shaky and unevenly spaced. Transcribe it as plain ASCII using only digits, letters, + - * / ^ ( ) = and decimal points (write multiplication as * and powers as ^, no LaTeX). ',
+    char:'This image shows ONE single character (a letter, digit or symbol) that a person traced in the air with a fingertip, so it is shaky. Reply with only that one character. '
+  };
+  function parseReply(r){
+    r=String(r||'').replace(/<think>[\s\S]*?<\/think>/g,'').trim();
+    const m=r.match(/\{[\s\S]*\}/);
+    if(m){try{const j=JSON.parse(m[0]);if(j&&typeof j.text==='string')return j}catch(e){}}
+    const t=r.replace(/^["'`]+|["'`]+$/g,'').split('\n').filter(Boolean).pop()||'';return t?{text:t.trim()}:null;
+  }
+  async function readAI(strokes,mode){
+    const img=inkImage(strokes);
+    const q=PROMPT[mode]+'Reply with ONLY a JSON object like {"text":"...","kind":"text|math|symbol","confidence":0.0} where confidence is between 0 and 1. If you truly cannot read it, use {"text":"","kind":"text","confidence":0}.';
+    const r=await groq([{role:'user',content:[{type:'text',text:q},{type:'image_url',image_url:{url:img}}]}],{model:CFG.visionModel,max:700,temperature:0});
+    const j=parseReply(r);if(!j)throw new Error('empty reply');
+    return {text:String(j.text||'').trim(),kind:j.kind||mode,conf:+j.confidence||null,offline:false};
+  }
+  async function recognize(){
+    if(S.busy)return null;
+    const strokes=S.strokes.filter(s=>s.length>=3).map(s=>s.map(p=>({x:p.x,y:p.y})));
+    if(!strokes.length){status('Nothing written yet');return null}
+    S.busy=true;S.done=true;draw();status('Reading…');
+    let res=null,why='';
+    try{res=await readAI(strokes,OPT.mode)}catch(e){why=String(e&&e.message||e)}
+    if(!res||!res.text){
+      const o=recognizeLocal(strokes);
+      if(o){o.why=why||'the vision model could not read it';res=o}
+    }
+    S.busy=false;draw();
+    if(!res||!res.text){status('Could not read that — try writing bigger and slower');return null}
+    res.strokes=strokes;res.mode=OPT.mode;
+    if(res.kind==='math'||OPT.mode==='math'||/^[\d\s+\-*/().^×÷=x]+$/.test(res.text)&&/[+\-*/^×÷]/.test(res.text)){const v=evalMath(res.text);if(v!=null)res.value=v;res.hasVar=/[a-wyz]/i.test(res.text)}
+    S.results.unshift(res);if(S.results.length>8)S.results.pop();S.lastResult=res;renderRes();status('Read: '+res.text);
+    say(res.value!=null?res.text+' equals '+res.value:res.text);
+    return res;
+  }
+  function renderRes(){
+    const el=S.panel&&S.panel.querySelector('[data-r=res]');if(!el)return;
+    el.innerHTML=S.results.map((r,i)=>'<div class="it"><div class="tx">'+esc2(r.text)+'</div>'
+      +(r.value!=null?'<div class="an">= '+esc2(r.value)+'</div>':'')
+      +'<div class="mt">'+(r.offline?'offline reader'+(r.alt&&r.alt.length?' · or '+esc2(r.alt.join(', ')):''):'read by Vision'+(r.conf!=null?' · '+Math.round(r.conf*100)+'% sure':''))+'</div>'
+      +'<div class="row" style="margin-top:3px"><button data-a="send" data-i="'+i+'">Send to chat</button><button data-a="ins" data-i="'+i+'">Put in message box</button>'
+      +(r.hasVar&&r.value==null?'<button data-a="solve" data-i="'+i+'">Solve</button>':'')
+      +'<input type="text" size="3" maxlength="3" placeholder="Wrong?" data-r="lbl'+i+'"><button data-a="learn" data-i="'+i+'">Learn this</button></div></div>').join('');
+  }
+  function insertChat(i){const r=S.results[i];if(!r)return;const m=document.querySelector('#msg');if(m){m.value=(m.value?m.value+' ':'')+r.text;m.focus()}}
+  function runChat(t){const m=document.querySelector('#msg');if(!m)return;m.value=t;try{send()}catch(e){console.error(e)}}
+  function sendChat(i){const r=S.results[i];if(!r)return;let t=r.text;if(r.value!=null&&/[+\-*/^×÷]/.test(t))t=t.replace(/=+\s*\??$/,'')+' = ?';runChat(t)}
+
+  /* ------------------------------------------------------------------ chat ------------------------------------------------------------------ */
+  const _route48=route;
+  route=async function(t){
+    const s=String(t).trim();
+    if(s.length<80){
+      if(/^(?:please\s+)?(?:vision[, ]+)?(?:start |open |begin |turn on |activate )?(?:air[ -]?writ(?:e|ing)|(?:gesture|finger|hand)[ -]?writ(?:e|ing)|write (?:something )?in (?:the )?air|write with (?:my )?(?:finger|hand))\b/i.test(s)){
+        panel();botSay('Air Writing is open at the bottom right. Press “Start camera”, then point one finger and write. Pause for a moment and I will read it.',{silent:true});
+        start();return true;
+      }
+      if(/^(?:stop|close|end|turn off)\s+(?:the\s+)?(?:air[ -]?writ\w*|gesture writing)/i.test(s)){stop(true);botSay('Air Writing closed.',{silent:true});return true}
+    }
+    return _route48(t);
+  };
+  window.V48={version:48,S,OPT,start,stop,feed,pose,recognize,recognizeLocal,learn,evalMath,inkImage,readAI,parseReply,templates,norm,flat,T0,pdist,panel,clearInk};
+  console.log('PACK 48 loaded: Air Writing');
+})()}catch(e){console.error('PACK 48 failed:',e)}
+/* ================= END PACK 48 ================= */
+ /* ================= PACK 49: Screen & Webcam Awareness (opt-in, private by design) ================= */
+/* Paste anywhere after your other packs, before the closing script tag.                                                      */
+/* Say "screen awareness" (or "watch my screen"). Pick a window/tab/screen in the browser's own share picker.                  */
+/* PRIVACY, in plain words:                                                                                                    */
+/*  • Off by default. You start it every time, and a red "Vision is watching" pill stays on screen until you stop it.          */
+/*  • Screen frames are compared on your device. A frame goes to your vision model ONLY in "Smart" mode, at most every few      */
+/*    minutes, and a counter shows how many were sent. "Local only" mode sends nothing and just gives break/stuck nudges.       */
+/*  • The webcam is used ONLY to notice that you are at the desk (movement). Webcam images are never sent anywhere or saved.   */
+/*  • Nothing is saved to disk. Only a one-line description of what you were doing is kept in memory; "Forget" clears it.       */
+/*  • If the model sees passwords, banking or private messages it throws the frame away and pauses for 5 minutes.              */
+/*  • It stops by itself after the session limit (default 60 min).                                                              */
+/* Also: "look at my screen and tell me what is wrong" gives a ONE-OFF look at a window you choose, any time.                  */
+try{(function(){
+  if(window.__pack49)return;window.__pack49=1;
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const OPT=Object.assign({mode:'smart',every:5,stuck:8,brk:50,limit:60,cam:false,suggest:true},(()=>{try{return JSON.parse(store.get('v49opts','{}'))||{}}catch(e){return {}}})());
+  const saveOpt=()=>{try{store.set('v49opts',JSON.stringify(OPT))}catch(e){}};
+  const TH={active:.004,big:.05,motion:.015,away:120,backAfter:300,cool:480,maxNudgeHr:4,maxSendHr:12,sensitivePause:300};
+  const SW=96,SH=54;
+
+  /* ------------------------------------------------------------------ state ------------------------------------------------------------------ */
+  const A={on:false,paused:false,sv:null,cv:null,sstream:null,cstream:null,sc:document.createElement('canvas'),cc:document.createElement('canvas'),prevS:null,prevC:null,
+    t0:0,lastActive:0,lastMotion:0,workSince:0,awaySince:0,away:false,acc:0,lastAnalysis:0,lastNudge:-1e9,lastBreak:0,stuckFired:false,
+    sentTimes:[],nudgeTimes:[],sensitiveUntil:0,snoozeUntil:0,mem:null,hist:[],sent:0,lastSent:null,timer:0,busy:false,status:'Off'};
+  A.sc.width=A.cc.width=SW;A.sc.height=A.cc.height=SH;
+
+  /* ------------------------------------------------------------------ on-device sensing ------------------------------------------------------------------ */
+  function gray(video,cv){
+    const c=cv.getContext('2d',{willReadFrequently:true});c.drawImage(video,0,0,SW,SH);
+    const d=c.getImageData(0,0,SW,SH).data,g=new Uint8Array(SW*SH);for(let i=0,j=0;i<d.length;i+=4,j++)g[j]=(d[i]*77+d[i+1]*151+d[i+2]*28)>>8;return g;
+  }
+  function gdiff(a,b){if(!a||!b)return 0;let s=0;for(let i=0;i<a.length;i++)s+=Math.abs(a[i]-b[i]);return s/a.length/255}
+
+  /* The decision engine: pure state machine, fed once per tick. dS = screen change 0..1 (null if no screen), dC = webcam motion (null if no cam). now in seconds. Returns a list of actions. */
+  function engine(now,dS,dC,o){
+    o=o||OPT;const acts=[];
+    if(dS!=null){if(dS>TH.active)A.acc+=dS;if(dS>TH.active)A.lastActive=now;if(dS>TH.big){A.stuckFired=false}}
+    if(dC!=null){if(dC>TH.motion)A.lastMotion=now}
+    const present=dC==null?true:(now-A.lastMotion<TH.away);
+    if(!present&&!A.away){A.away=true;A.awaySince=now;acts.push('away')}
+    if(present&&A.away){A.away=false;if(now-A.awaySince>=TH.backAfter){A.workSince=now;A.lastBreak=now}acts.push('back')}
+    if(A.away)return acts;
+    if(now<A.snoozeUntil)return acts;
+    /* break reminder: continuous time at the desk */
+    if(o.brk>0&&now-A.workSince>=o.brk*60&&now-A.lastBreak>=o.brk*60){A.lastBreak=now;acts.push('break')}
+    /* stuck: screen has shown no meaningful change for N minutes while you are here */
+    if(dS!=null&&o.stuck>0&&!A.stuckFired&&now-A.lastActive>=o.stuck*60&&now-A.lastNudge>=TH.cool){A.stuckFired=true;acts.push('stuck')}
+    /* periodic check, only if something actually changed */
+    if(o.mode==='smart'&&dS!=null&&now-A.lastAnalysis>=o.every*60&&A.acc>=.3&&now>=A.sensitiveUntil){A.lastAnalysis=now;A.acc=0;acts.push('interval')}
+    return acts;
+  }
+  function resetEngine(now){A.t0=A.lastActive=A.lastMotion=A.workSince=A.lastAnalysis=A.lastBreak=now;A.lastNudge=-1e9;A.acc=0;A.stuckFired=false;A.away=false;A.snoozeUntil=0;A.sensitiveUntil=0;A.prevS=A.prevC=null}
+  const nowS=()=>Date.now()/1000;
+
+  /* ------------------------------------------------------------------ frames + model ------------------------------------------------------------------ */
+  function frameFrom(video,maxW=1024,q=.6){
+    const w=video.videoWidth||1280,h=video.videoHeight||720,s=Math.min(1,maxW/w),cv=document.createElement('canvas');cv.width=Math.round(w*s);cv.height=Math.round(h*s);
+    cv.getContext('2d').drawImage(video,0,0,cv.width,cv.height);return cv.toDataURL('image/jpeg',q);
+  }
+  function parseJ(r){r=String(r||'').replace(/<think>[\s\S]*?<\/think>/g,'').trim();const m=r.match(/\{[\s\S]*\}/);if(m){try{return JSON.parse(m[0])}catch(e){}}return null}
+  const SYS_WATCH='You are the screen-awareness module of a personal assistant. The image is a screenshot the user chose to share. '
+    +'Reply with ONLY a JSON object: {"sensitive":bool,"activity":"<=14 words describing what the user is doing, no personal data","app":"<=4 words","stuck":bool,"suggestion":"<=35 words, one concrete, specific, genuinely useful tip or hint about what is on screen, or empty string if none is clearly needed"}. '
+    +'Set "sensitive":true (and leave the other fields empty) if the screen shows a password, payment card, bank account, private messages, medical or other personal data. Never quote passwords, keys, tokens or personal details. Do not be chatty and do not suggest anything obvious.';
+  async function analyze(video,why,ctx){
+    const now=nowS();
+    A.sentTimes=A.sentTimes.filter(t=>now-t<3600);
+    if(A.sentTimes.length>=TH.maxSendHr){A.status='Hourly limit reached';return null}
+    const img=frameFrom(video);A.sentTimes.push(now);A.sent++;A.lastSent=new Date();A.lastAnalysis=now;A.acc=0;renderPanel();
+    let q=SYS_WATCH;
+    if(why==='stuck')q+=' The screen has barely changed for '+Math.round(ctx&&ctx.mins||OPT.stuck)+' minutes, so the user may be stuck. Say what the problem looks like and give a concrete hint.';
+    if(A.mem&&A.mem.activity)q+=' Earlier the user was: '+A.mem.activity+'.';
+    let r=null;
+    try{r=parseJ(await groq([{role:'user',content:[{type:'text',text:q},{type:'image_url',image_url:{url:img}}]}],{model:CFG.visionModel,max:600,temperature:.2}))}catch(e){A.status='Vision model unreachable';return null}
+    if(!r)return null;
+    if(r.sensitive===true||r.sensitive==='true'){A.sensitiveUntil=now+TH.sensitivePause;A.mem=null;A.status='Private content seen, paused 5 min (frame discarded)';return {sensitive:true}}
+    const out={activity:String(r.activity||'').slice(0,160),app:String(r.app||'').slice(0,40),stuck:!!r.stuck,suggestion:String(r.suggestion||'').slice(0,300)};
+    if(out.activity){A.mem={activity:out.activity,app:out.app,t:Date.now()};A.hist.push({t:Date.now(),a:out.activity});if(A.hist.length>12)A.hist.shift()}
+    return out;
+  }
+
+  /* ------------------------------------------------------------------ UI ------------------------------------------------------------------ */
+  const css=document.createElement('style');css.textContent=`
+  #v49pill{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:100000;background:#2a0d12;color:#ffd9de;border:1px solid #ff4b5c;border-radius:999px;padding:4px 6px 4px 12px;font:12px system-ui,sans-serif;display:flex;gap:8px;align-items:center;box-shadow:0 4px 20px #0008}
+  #v49pill i{width:9px;height:9px;border-radius:50%;background:#ff3b4e;animation:v49b 1.2s infinite}#v49pill.p i{background:#ffb347;animation:none}@keyframes v49b{50%{opacity:.25}}
+  #v49pill button,#v49 button,#v49n button,#v49c button{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:999px;padding:3px 10px;font-size:12px;cursor:pointer}
+  #v49n{position:fixed;left:12px;bottom:12px;max-width:340px;z-index:9998;background:linear-gradient(160deg,#0b1626,#13203a);color:#dff6ff;border:1px solid #ffc24a;border-radius:14px;padding:11px 12px;font:13px/1.45 system-ui,sans-serif;box-shadow:0 10px 40px #000a}
+  #v49n .row,#v49 .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center}
+  #v49{position:fixed;left:12px;top:50px;width:330px;z-index:9997;background:linear-gradient(160deg,#0b1626,#101a2e);color:#dff6ff;border:1px solid #1e3a5a;border-radius:14px;padding:10px;font:12px/1.45 system-ui,sans-serif;box-shadow:0 10px 40px #000a}
+  #v49 .h{display:flex;align-items:center;gap:8px;margin-bottom:6px}#v49 .h b{font-size:13px;flex:1}
+  #v49 select{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:8px;padding:2px 5px;font-size:12px}
+  #v49 .k{opacity:.75;font-size:11px}#v49 .box{border:1px solid #17304c;border-radius:8px;padding:6px 8px;margin-top:6px;background:#0a1220}
+  #v49c{position:fixed;inset:0;z-index:100001;background:#000b;display:flex;align-items:center;justify-content:center;font:14px/1.5 system-ui,sans-serif}
+  #v49c>div{background:#0f1b2e;color:#e6f6ff;border:1px solid #2a557f;border-radius:16px;padding:18px 20px;max-width:440px;margin:12px}#v49c li{margin:5px 0}`;
+  document.head.appendChild(css);
+  const mins=s=>Math.round(s/60);
+  let pill=null,pan=null,nudgeEl=null;
+  function setPill(){
+    if(!A.on){if(pill){pill.remove();pill=null}return}
+    if(!pill){pill=document.createElement('div');pill.id='v49pill';document.body.appendChild(pill);
+      pill.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.a==='pause')pause(!A.paused);else if(b.dataset.a==='stop')stop('Stopped')})}
+    pill.className=A.paused?'p':'';
+    pill.innerHTML='<i></i><span>'+(A.paused?'Vision is paused':'Vision is watching your '+(A.sstream?'screen':'desk')+(OPT.mode==='local'?' (on-device only)':''))+'</span><button data-a="pause">'+(A.paused?'Resume':'Pause')+'</button><button data-a="stop">Stop</button>';
+  }
+  function renderPanel(){
+    if(!pan)return;
+    const q=pan.querySelector('[data-r=body]');if(!q)return;
+    q.innerHTML='<div class="k">'+esc2(A.status)+'</div>'
+      +'<div class="box"><div><b>Sent to the vision model:</b> '+A.sent+' frame'+(A.sent===1?'':'s')+(A.lastSent?' · last at '+A.lastSent.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'')+'</div>'
+      +'<div class="k">Webcam images are never sent or saved. Nothing is written to disk.</div></div>'
+      +'<div class="box"><b>I currently remember:</b> '+(A.mem?esc2(A.mem.activity)+' <span class="k">('+esc2(A.mem.app||'')+')</span>':'<span class="k">nothing</span>')+'<div class="row"><button data-a="forget">Forget</button></div></div>';
+  }
+  function panel(){
+    if(pan&&document.body.contains(pan)){renderPanel();return pan}
+    pan=document.createElement('div');pan.id='v49';
+    pan.innerHTML='<div class="h"><b>👁 Screen & webcam awareness</b><button data-a="x">✕</button></div>'
+      +'<div class="row" style="margin:0 0 6px"><button data-a="go">'+(A.on?'■ Stop':'▶ Start watching')+'</button><button data-a="look">Look once</button></div>'
+      +'<div class="row"><label>Mode <select data-o="mode"><option value="smart">Smart (sends a frame every few min)</option><option value="local">Local only (sends nothing)</option></select></label></div>'
+      +'<div class="row"><label>Check every <select data-o="every"><option>2</option><option>5</option><option>10</option><option>15</option></select> min</label>'
+      +'<label>Stuck after <select data-o="stuck"><option value="0">off</option><option>4</option><option>8</option><option>12</option><option>20</option></select> min</label></div>'
+      +'<div class="row"><label>Break reminder <select data-o="brk"><option value="0">off</option><option>30</option><option>50</option><option>90</option></select> min</label>'
+      +'<label>Auto-stop <select data-o="limit"><option>15</option><option>30</option><option>60</option><option>120</option></select> min</label></div>'
+      +'<div class="row"><label><input type="checkbox" data-o="cam"> use webcam to notice I am at the desk (movement only)</label></div>'
+      +'<div class="row"><label><input type="checkbox" data-o="suggest"> offer suggestions</label></div>'
+      +'<div data-r="body"></div>';
+    document.body.appendChild(pan);
+    pan.querySelectorAll('[data-o]').forEach(el=>{const k=el.dataset.o;if(el.type==='checkbox'){el.checked=!!OPT[k];el.onchange=()=>{OPT[k]=el.checked;saveOpt()}}else{el.value=String(OPT[k]);el.onchange=()=>{OPT[k]=isNaN(+el.value)?el.value:+el.value;saveOpt()}}});
+    pan.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a;
+      if(a==='x'){pan.remove();pan=null}else if(a==='go')A.on?stop('Stopped'):start();else if(a==='look')askScreen('What am I working on, and what is the single most useful thing you can tell me about it?');
+      else if(a==='forget')forget()});
+    renderPanel();return pan;
+  }
+  function forget(){A.mem=null;A.hist=[];A.status='Forgotten';renderPanel();toast('Forgot what I saw.')}
+  function nudge(text,o){
+    o=o||{};if(!A.on)return;const now=nowS();
+    if(o.kind!=='break'){
+      A.nudgeTimes=A.nudgeTimes.filter(t=>now-t<3600);
+      if(A.nudgeTimes.length>=TH.maxNudgeHr||now-A.lastNudge<TH.cool&&!o.force)return false;
+    }
+    A.lastNudge=now;A.nudgeTimes.push(now);
+    if(nudgeEl)nudgeEl.remove();
+    nudgeEl=document.createElement('div');nudgeEl.id='v49n';
+    nudgeEl.innerHTML='<div>'+(o.kind==='break'?'☕ ':o.kind==='ask'?'👁 ':'💡 ')+esc2(text)+'</div><div class="row">'
+      +(o.kind==='break'?'<button data-a="ok">Thanks</button>':'<button data-a="help">'+(o.kind==='ask'?'Look now':'Help me with this')+'</button>')
+      +'<button data-a="later">Not now (30 min)</button><button data-a="off">Stop suggestions</button></div>';
+    nudgeEl.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a;
+      if(a==='help'){nudgeEl.remove();nudgeEl=null;askScreen('The user accepted your offer of help'+(A.mem?' with: '+A.mem.activity:'')+'. Look carefully at the screen and give specific, step-by-step help for the problem you can see.')}
+      else if(a==='later'){A.snoozeUntil=nowS()+1800;nudgeEl.remove();nudgeEl=null}
+      else if(a==='off'){OPT.suggest=false;saveOpt();nudgeEl.remove();nudgeEl=null;toast('Suggestions off. Break reminders still work.');if(pan){const c=pan.querySelector('[data-o=suggest]');if(c)c.checked=false}}
+      else{nudgeEl.remove();nudgeEl=null}});
+    document.body.appendChild(nudgeEl);setTimeout(()=>{if(nudgeEl&&nudgeEl.isConnected&&text===nudgeEl.firstChild.textContent.slice(2)){}},0);
+    return true;
+  }
+
+  /* ------------------------------------------------------------------ run loop ------------------------------------------------------------------ */
+  async function onAct(a,now){
+    if(a==='away')A.status='You stepped away: paused';
+    else if(a==='back')A.status='Welcome back';
+    else if(a==='break'){nudge('You have been at the screen for about '+mins(now-A.workSince)+' minutes. Stand up, look at something far away, and have some water.',{kind:'break'})}
+    else if(a==='stuck'){
+      const m=mins(now-A.lastActive);
+      if(!OPT.suggest)return;
+      if(OPT.mode==='local'||!A.sv){nudge('The screen has not changed for about '+m+' minutes. Want me to take a look and help? (This sends one screenshot to the vision model.)',{kind:'ask'});return}
+      if(A.busy)return;A.busy=true;
+      try{const r=await analyze(A.sv,'stuck',{mins:m});
+        if(r&&!r.sensitive)nudge(r.suggestion||('You have been on this for about '+m+' minutes'+(r.activity?' ('+r.activity+')':'')+'. Want a hint?'),{kind:'stuck'})}
+      finally{A.busy=false}
+    }else if(a==='interval'){
+      if(A.busy||!A.sv)return;A.busy=true;
+      try{const r=await analyze(A.sv,'interval');
+        if(r&&!r.sensitive&&OPT.suggest&&r.suggestion)nudge(r.suggestion,{kind:'tip'})}
+      finally{A.busy=false}
+    }
+    renderPanel();
+  }
+  function tick(){
+    if(!A.on)return;const now=nowS();
+    if(now-A.t0>=OPT.limit*60){stop('Session limit reached ('+OPT.limit+' min)');return}
+    if(A.paused)return;
+    let dS=null,dC=null;
+    try{
+      if(A.sv&&A.sv.readyState>=2&&A.sv.videoWidth){const g=gray(A.sv,A.sc);dS=gdiff(A.prevS,g);A.prevS=g}
+      if(A.cv&&A.cv.readyState>=2&&A.cv.videoWidth){const g=gray(A.cv,A.cc);dC=gdiff(A.prevC,g);A.prevC=g}
+    }catch(e){console.error('PACK 49 sense',e)}
+    engine(now,dS,dC).forEach(a=>onAct(a,now).catch(e=>console.error('PACK 49',e)));
+  }
+  function mkVideo(stream){const v=document.createElement('video');v.muted=true;v.playsInline=true;v.srcObject=stream;v.style.cssText='position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:0;top:0';document.body.appendChild(v);v.play().catch(()=>{});return v}
+  function consent(){
+    return new Promise(res=>{
+      const d=document.createElement('div');d.id='v49c';
+      d.innerHTML='<div><h3 style="margin:0 0 8px">Let Vision watch your screen?</h3><ul style="padding-left:18px;margin:0">'
+        +'<li>You choose exactly which window, tab or screen to share in the browser picker.</li>'
+        +'<li><b>Smart mode</b> sends a small screenshot to your vision model every few minutes (or when you seem stuck). The panel counts every one.</li>'
+        +'<li><b>Local only</b> mode sends nothing: only break and "you seem stuck" nudges.</li>'
+        +'<li>The webcam (if you turn it on) only detects movement. Its images are never sent or saved.</li>'
+        +'<li>Nothing is saved to disk. Passwords, banking and private messages are discarded when noticed.</li>'
+        +'<li>A red pill stays on screen, and it stops by itself after '+OPT.limit+' minutes.</li></ul>'
+        +'<div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end"><button data-a="n">Cancel</button><button data-a="y" style="background:#1d6b4a;border-color:#2fb27c">I understand, start</button></div></div>';
+      d.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;d.remove();res(b.dataset.a==='y')});document.body.appendChild(d);
+    });
+  }
+  async function start(o){
+    o=o||{};if(A.on)return true;panel();
+    if(!o.noConsent&&!(await consent())){A.status='Cancelled';renderPanel();return false}
+    try{
+      A.sstream=o.screen||await navigator.mediaDevices.getDisplayMedia({video:{frameRate:5},audio:false});
+      A.sv=mkVideo(A.sstream);
+      const tr=A.sstream.getVideoTracks()[0];if(tr)tr.addEventListener('ended',()=>stop('Sharing stopped'));
+      if(OPT.cam||o.cam){try{A.cstream=o.cam||await navigator.mediaDevices.getUserMedia({video:{width:{ideal:320},height:{ideal:240}},audio:false});A.cv=mkVideo(A.cstream)}catch(e){A.status='Webcam unavailable: continuing without it';OPT.cam=false}}
+    }catch(e){A.status=/denied|NotAllowed|Permission/i.test((e.name||'')+(e.message||''))?'Sharing was cancelled':'Could not start: '+(e.message||e);stop(A.status,true);return false}
+    resetEngine(nowS());A.on=true;A.paused=false;A.sent=0;A.status='Watching'+(OPT.mode==='local'?' (on-device only)':'');
+    clearInterval(A.timer);A.timer=setInterval(tick,o.tickMs||2000);setPill();renderPanel();
+    const b=pan&&pan.querySelector('[data-a=go]');if(b)b.textContent='■ Stop';
+    return true;
+  }
+  function stop(why,keep){
+    clearInterval(A.timer);A.on=false;A.paused=false;
+    [A.sstream,A.cstream].forEach(s=>{try{s&&s.getTracks().forEach(t=>t.stop())}catch(e){}});
+    [A.sv,A.cv].forEach(v=>{if(v)v.remove()});A.sv=A.cv=A.sstream=A.cstream=null;A.prevS=A.prevC=null;
+    if(nudgeEl){nudgeEl.remove();nudgeEl=null}
+    if(!keep)A.status=why||'Stopped';setPill();
+    if(pan){const b=pan.querySelector('[data-a=go]');if(b)b.textContent='▶ Start watching';renderPanel()}
+    if(why&&!keep)toast('Screen awareness: '+why);
+  }
+  function pause(on){A.paused=!!on;if(!on){A.prevS=A.prevC=null;A.lastActive=nowS()}A.status=on?'Paused':'Watching';setPill();renderPanel()}
+
+  /* ------------------------------------------------------------------ one-off look ------------------------------------------------------------------ */
+  async function askScreen(q){
+    let v=A.sv&&A.sv.readyState>=2?A.sv:null,tmp=null;
+    try{
+      if(!v){
+        if(!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia){botSay('This browser cannot share the screen here (it needs https or localhost).',{silent:true});return null}
+        tmp=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});v=mkVideo(tmp);
+        await new Promise(r=>{const t0=Date.now(),w=()=>{if(v.readyState>=2&&v.videoWidth)return r();if(Date.now()-t0>4000)return r();setTimeout(w,80)};w()});
+        await new Promise(r=>setTimeout(r,250));
+      }
+      const img=frameFrom(v,1280,.7);
+      addMsg('bot','<div class="cap">👁 This is the one screenshot I sent to the vision model (not saved):<br><img src="'+img+'" style="max-width:240px;border-radius:8px;margin-top:6px;border:1px solid #2a557f"></div>');
+      const sys='This is a screenshot of the user\'s screen that they chose to share. Answer their request helpfully and specifically, based on what is actually visible. Do not read out passwords, keys, card numbers or private personal details even if visible. ';
+      const a=await groq([{role:'user',content:[{type:'text',text:sys+'\n\nRequest: '+q},{type:'image_url',image_url:{url:img}}]}],{model:CFG.visionModel,max:1200,temperature:.4});
+      botSay(String(a||'').replace(/<think>[\s\S]*?<\/think>/g,'').trim()||'I could not make anything out in that screenshot.');
+      return a;
+    }catch(e){
+      botSay(/denied|NotAllowed|Permission|Abort/i.test((e.name||'')+(e.message||''))?'No screen was shared, so I did not look at anything.':'⚠ '+(e.message||e),{silent:true});
+    }finally{if(tmp){tmp.getTracks().forEach(t=>t.stop());if(v)v.remove()}}
+    return null;
+  }
+
+  /* ------------------------------------------------------------------ chat ------------------------------------------------------------------ */
+  const _route49=route;
+  route=async function(t){
+    const s=String(t).trim();let m;
+    if(s.length<300){
+      if(/^(?:please\s+)?(?:vision[, ]+)?(?:start |turn on |enable |open )?(?:screen[ &-]*(?:and )?(?:webcam )?awareness|focus (?:buddy|coach)|awareness mode)\b|^(?:please\s+)?(?:vision[, ]+)?(?:start )?watch(?:ing)? my screen\b/i.test(s)&&!/^(?:stop|pause)/i.test(s)){panel();start();return true}
+      if(/^(?:please\s+)?(?:stop|turn off|disable|end)\s+(?:the\s+)?(?:watching|screen[ &-]*(?:and )?(?:webcam )?awareness|awareness|watching my screen)/i.test(s)){stop('Stopped');botSay('Stopped. I am no longer watching.',{silent:true});return true}
+      if(/^(?:please\s+)?(?:forget|clear)\s+(?:what you saw|my screen|what i was (?:doing|working on)|screen memory)/i.test(s)){forget();botSay('Forgotten.',{silent:true});return true}
+      if((m=s.match(/^(?:please\s+)?(?:vision[, ]+)?(?:look at|check|see|read|watch|analy[sz]e)\s+(?:my |the |this )?(?:screen|window|tab)\b[,:]?\s*(?:and\s+)?(.*)$/i))){askScreen(m[1].trim()||'What am I working on, and what is the single most useful thing you can tell me about it?');return true}
+      if(/^(?:what(?:'s| is) on my screen|what am i (?:working on|doing) (?:on my screen|right now)|help me with (?:what(?:'s| is) on )?my screen|explain (?:what(?:'s| is) on )?my screen)\b/i.test(s)){askScreen(s);return true}
+      if(A.on&&/^(?:am i stuck|help me with this|what am i (?:working on|doing)|what(?:'s| is) wrong with this|explain this)\b/i.test(s)){askScreen(s);return true}
+    }
+    return _route49(t);
+  };
+  window.V49={version:49,A,OPT,TH,engine,resetEngine,gdiff,gray,analyze,askScreen,start,stop,pause,nudge,panel,forget,frameFrom,parseJ,tick,onAct};
+  console.log('PACK 49 loaded: Screen & Webcam Awareness');
+})()}catch(e){console.error('PACK 49 failed:',e)}
+/* ================= END PACK 49 ================= */
+ /* ================= PACK 50: Voice-to-3D World Builder ================= */
+/* Paste anywhere after your other packs, before the closing script tag.                                                                */
+/* Say or type:  "build a village with a river"  ·  "create a snowy mountain with a castle"  ·  "make a desert with pyramids at sunset"   */
+/*               "generate a tropical island with boats"  ·  "build a city at night"                                                    */
+/* A walkable 3D world appears full-screen. WASD walk · mouse look (click the world first) · Shift run · Space jump · F fly · V speak    */
+/* a change ("make it night", "add a bridge", "more trees") · T type a change · N new random version · P photo · Esc frees the mouse.   */
+/* On a phone: left half of the screen = move stick, right half = look. No outside libraries: it has its own WebGL renderer.            */
+try{(function(){
+  if(window.__pack50)return;window.__pack50=1;
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),lerp=(a,b,t)=>a+(b-a)*t,smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)};
+  const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const say=t=>{try{const T=window.V35&&V35.TTS;if(T&&T.on)return T.say(t,{force:false,max:200})}catch(e){}};
+
+  /* ------------------------------------------------------------------ randomness + noise ------------------------------------------------------------------ */
+  function rng(seed){let a=seed>>>0;return()=>{a=(a+0x6D2B79F5)>>>0;let t=a;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296}}
+  function hash(ix,iz,s){let h=Math.imul(ix,374761393)^Math.imul(iz,668265263)^Math.imul(s|0,1597334677);h=Math.imul(h^h>>>13,1274126177);return((h^h>>>16)>>>0)/4294967296}
+  function vnoise(x,z,s){const ix=Math.floor(x),iz=Math.floor(z),fx=x-ix,fz=z-iz,u=fx*fx*(3-2*fx),v=fz*fz*(3-2*fz);
+    const a=hash(ix,iz,s),b=hash(ix+1,iz,s),c=hash(ix,iz+1,s),d=hash(ix+1,iz+1,s);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v}
+  function fbm(x,z,s,o){o=o||4;let v=0,a=.5,f=1,n=0;for(let i=0;i<o;i++){v+=a*vnoise(x*f,z*f,s+i*17);n+=a;f*=2;a*=.5}return v/n}
+
+  /* ------------------------------------------------------------------ the scene spec ------------------------------------------------------------------ */
+  const BIOMES=['grass','forest','desert','snow','tropical','alien','volcanic'],TIMES=['day','dawn','sunset','night'],SETS=['none','village','town','city','castle','camp'];
+  const EXTRAS=['windmill','bridge','boats','farm','fence','lamps','well','church','tower','pyramids','ruins','crystals','campfire','flowers','rocks','tents','nocloud'];
+  const DEF=()=>({title:'',biome:'grass',time:'day',fog:.25,relief:.35,mountains:0,river:false,lake:false,sea:false,settlement:'none',trees:.5,extras:[]});
+  function clean(s,base){
+    const o=Object.assign(DEF(),base||{}),n=(v,a,b,d)=>{v=+v;return isFinite(v)?clamp(v,a,b):d};
+    if(!s||typeof s!=='object')return o;
+    if(typeof s.title==='string')o.title=s.title.slice(0,60);
+    if(BIOMES.includes(s.biome))o.biome=s.biome;if(TIMES.includes(s.time))o.time=s.time;if(SETS.includes(s.settlement))o.settlement=s.settlement;
+    o.fog=n(s.fog,0,1,o.fog);o.relief=n(s.relief,0,1,o.relief);o.mountains=n(s.mountains,0,1,o.mountains);o.trees=n(s.trees,0,1,o.trees);
+    ['river','lake','sea'].forEach(k=>{if(typeof s[k]==='boolean')o[k]=s[k]});
+    if(Array.isArray(s.extras))o.extras=Array.from(new Set(s.extras.map(String).filter(x=>EXTRAS.includes(x))));
+    return o;
+  }
+  /* keyword understanding: works without any AI, and also fixes up the AI's answer. Returns a patch of explicitly mentioned things. */
+  function parseWords(text){
+    const s=' '+String(text||'').toLowerCase().replace(/[^a-z0-9' ]+/g,' ').replace(/\s+/g,' ')+' ';
+    const P={add:[],del:[]},has=r=>r.test(s);
+    const neg=w=>new RegExp("\\b(?:no|without|remove|delete|get rid of|take away|hide)\\s+(?:the\\s+|any\\s+|all\\s+|a\\s+|an\\s+)?(?:"+w+")\\b").test(s);
+    const feat=(k,w)=>{if(neg(w)){P.del.push(k)}else if(new RegExp('\\b(?:'+w+')\\b').test(s))P.add.push(k)};
+    feat('windmill','windmills?');feat('bridge','bridges?');feat('boats','boats?|ships?|sailboats?|canoes?');feat('farm','farms?|fields?|crops?|farmland');feat('fence','fences?');
+    feat('lamps','lamps?|lanterns?|street ?lights?|lampposts?');feat('well','wells?');feat('church','churche?s?|chapel|cathedral');feat('tower','towers?|lighthouse|watchtower');
+    feat('pyramids','pyramids?');feat('ruins','ruins?|temple|columns?');feat('crystals','crystals?');feat('campfire','campfires?|bonfires?|fire pit');feat('flowers','flowers?|meadow|garden');
+    feat('rocks','rocks?|boulders?|stones?');feat('tents','tents?');
+    if(/\b(?:clear sky|cloudless|no clouds)\b/.test(s))P.add.push('nocloud');
+    if(has(/\b(?:night|midnight|dark|moonlit|starry|stars)\b/))P.time='night';else if(has(/\b(?:sunset|dusk|evening|golden hour)\b/))P.time='sunset';else if(has(/\b(?:dawn|sunrise|morning)\b/))P.time='dawn';else if(has(/\b(?:day|daytime|noon|midday|sunny|bright)\b/))P.time='day';
+    if(has(/\b(?:foggy|fog|misty|mist|haze|hazy)\b/))P.fog=.7;else if(has(/\b(?:clear|crisp)\b/))P.fog=.12;
+    if(has(/\b(?:jungle|tropical|palms?|rainforest|island paradise)\b/))P.biome='tropical';
+    else if(has(/\b(?:desert|dunes?|sahara|sand|arid|pyramids?|oasis)\b/)&&!/\bsand ?castle\b/.test(s))P.biome='desert';
+    else if(has(/\b(?:snow|snowy|winter|arctic|ice|icy|frozen|tundra|glacier|christmas)\b/))P.biome='snow';
+    else if(has(/\b(?:alien|mars|martian|other ?worldly|exoplanet|crystal)\b/))P.biome='alien';
+    else if(has(/\b(?:volcano|volcanic|lava|ash|mordor)\b/)){P.biome='volcanic';if(/lava/.test(s)&&!neg('lava'))P.lake=true}
+    else if(has(/\b(?:forest|woods?|woodland|pine|taiga|enchanted)\b/))P.biome='forest';
+    else if(has(/\b(?:grass|grassland|meadow|green|plains?|countryside|farmland)\b/))P.biome='grass';
+    if(has(/\b(?:village|hamlet|settlement|cottages?|houses?)\b/))P.settlement='village';
+    if(has(/\b(?:town|market town|harbou?r town|port)\b/))P.settlement='town';
+    if(has(/\b(?:city|metropolis|skyline|skyscrapers?|downtown|cyberpunk|futuristic city|capital)\b/))P.settlement='city';
+    if(has(/\b(?:castle|fortress|kingdom|medieval|palace|fort|citadel)\b/))P.settlement='castle';
+    if(has(/\b(?:camp|campsite|camping|nomad)\b/))P.settlement='camp';
+    if(neg('villages?|houses?|buildings?|town|city|castle|people'))P.settlement='none';
+    if(has(/\b(?:river|stream|creek|brook)\b/))P.river=!neg('rivers?|streams?');if(neg('rivers?|streams?'))P.river=false;
+    if(has(/\b(?:lake|pond|lagoon)\b/))P.lake=!neg('lakes?|ponds?');if(neg('lakes?|ponds?'))P.lake=false;
+    if(has(/\b(?:ocean|sea|island|beach|coast|harbou?r|archipelago|shore|bay)\b/))P.sea=!neg('ocean|sea|island|beach');if(neg('ocean|sea|beach'))P.sea=false;
+    if(has(/\b(?:mountains?|peaks?|alps|himalayas|rocky|cliffs?|canyon)\b/))P.mountains=.85;if(neg('mountains?|peaks?|hills?')){P.mountains=0;P.relief=.1}
+    if(has(/\b(?:hills|hilly|rolling|valley)\b/))P.relief=.7;if(has(/\b(?:flat|plains?|pancake)\b/))P.relief=.08;
+    if(has(/\b(?:dense|thick|lots of trees|many trees|more trees|jungle|forest|woods|woodland)\b/))P.trees=.92;
+    if(has(/\b(?:few trees|sparse|fewer trees|less trees)\b/))P.trees=.18;if(neg('trees?|forest|woods')||has(/\b(?:bare|barren|treeless)\b/))P.trees=0;
+    if(has(/\b(?:more|add) (?:rocks|boulders)\b/))P.add.push('rocks');
+    return P;
+  }
+  function applyPatch(spec,P,creating){
+    const o=clean(spec);
+    ['biome','time','fog','relief','mountains','trees','settlement'].forEach(k=>{if(P[k]!==undefined)o[k]=P[k]});
+    ['river','lake','sea'].forEach(k=>{if(P[k]!==undefined)o[k]=P[k]});
+    const ex=new Set(o.extras);P.add.forEach(x=>ex.add(x));P.del.forEach(x=>ex.delete(x));o.extras=Array.from(ex);
+    /* sensible implications */
+    if(P.add.includes('boats')&&!o.river&&!o.lake&&!o.sea)o.lake=true;
+    if(P.add.includes('bridge')&&!o.river&&!o.lake&&!o.sea)o.river=true;
+    if(P.add.includes('pyramids')&&P.biome===undefined&&creating)o.biome='desert';
+    if(o.biome==='desert'&&P.trees===undefined&&creating)o.trees=.12;
+    if(o.biome==='snow'&&o.settlement==='none'&&creating&&P.settlement===undefined)o.settlement='none';
+    return o;
+  }
+  function describe(o){
+    const b={grass:'green countryside',forest:'forest',desert:'desert',snow:'snowy land',tropical:'tropical land',alien:'alien world',volcanic:'volcanic land'}[o.biome];
+    const bits=[];if(o.settlement!=='none')bits.push({village:'a village',town:'a town',city:'a city',castle:'a castle',camp:'a camp'}[o.settlement]);
+    if(o.sea)bits.push('the sea');if(o.river)bits.push('a river');if(o.lake)bits.push('a lake');if(o.mountains>.4)bits.push('mountains');
+    return (b[0].toUpperCase()+b.slice(1))+(bits.length?' with '+bits.join(', '):'')+' · '+({day:'daytime',dawn:'dawn',sunset:'sunset',night:'night'}[o.time])+(o.extras.length?' · '+o.extras.filter(x=>x!=='nocloud').join(', '):'');
+  }
+  async function specFromText(text,current){
+    const P=parseWords(text);let base=current?clean(current):DEF(),o=null;
+    try{
+      const sys='You turn a request for a 3D world into a JSON scene spec. Reply with ONLY JSON using exactly these keys: '
+        +'{"title":"3-6 words","biome":"grass|forest|desert|snow|tropical|alien|volcanic","time":"day|dawn|sunset|night","fog":0-1,"relief":0-1 (how hilly),"mountains":0-1,"river":bool,"lake":bool,"sea":bool (true = an island surrounded by sea),'
+        +'"settlement":"none|village|town|city|castle|camp","trees":0-1,"extras":[any of '+EXTRAS.filter(x=>x!=='nocloud').join(', ')+']}. '
+        +(current?'This is an EDIT. The current spec is '+JSON.stringify(current)+'. Apply the request and keep everything else the same. ':'')
+        +'Include what the user asks for and add a few fitting extras (for example a village with a river suggests bridge, fence, lamps, farm). Do not add anything that contradicts the request.';
+      const r=await groq([{role:'system',content:sys},{role:'user',content:String(text).slice(0,400)}],{model:CFG.textModel,max:500,temperature:.3});
+      const m=String(r||'').replace(/<think>[\s\S]*?<\/think>/g,'').match(/\{[\s\S]*\}/);if(m)o=clean(JSON.parse(m[0]),base)
+    }catch(e){o=null}
+    const out=applyPatch(o||base,P,!current);
+    if(!out.title)out.title=String(text).replace(/^(?:please\s+)?(?:build|create|make|generate|design)\s+(?:me\s+)?(?:a|an|the)?\s*/i,'').slice(0,40)||'My world';
+    if(!o&&!current){/* no AI: give a plain request a bit of life */
+      if(out.settlement==='village'&&!out.extras.length)out.extras=['fence','lamps','flowers'];
+    }
+    return out;
+  }
+
+  /* ------------------------------------------------------------------ geometry builder (flat-shaded triangles, 10 floats per vertex: pos, normal, colour, kind) ------------------------------------------------------------------ */
+  /* kinds: 0 lit, 1 sky dome, 2 water, 3 swaying (leaves, grass), 4 glowing, 7 cloud */
+  function Builder(){
+    let buf=new Float32Array(1<<21),n=0;
+    const need=k=>{if(n+k>buf.length){const b=new Float32Array(buf.length*2);b.set(buf);buf=b}};
+    const B={
+      get count(){return n/10},
+      data(){return buf.subarray(0,n)},
+      tri(a,b,c,col,k){
+        need(30);
+        const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
+        let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;const l=Math.hypot(nx,ny,nz)||1;nx/=l;ny/=l;nz/=l;k=k||0;
+        for(const p of [a,b,c]){buf[n++]=p[0];buf[n++]=p[1];buf[n++]=p[2];buf[n++]=nx;buf[n++]=ny;buf[n++]=nz;buf[n++]=col[0];buf[n++]=col[1];buf[n++]=col[2];buf[n++]=k}
+      },
+      quad(a,b,c,d,col,k){B.tri(a,b,c,col,k);B.tri(a,c,d,col,k)},
+      /* box: (x,z) centre, y bottom, rotated ry about the vertical axis */
+      box(x,y,z,w,h,d,ry,col,k){
+        const c=Math.cos(ry||0),s=Math.sin(ry||0),hw=w/2,hd=d/2,P=(lx,lz,yy)=>[x+lx*c+lz*s,yy,z-lx*s+lz*c];
+        const a0=P(-hw,-hd,y),b0=P(hw,-hd,y),c0=P(hw,hd,y),d0=P(-hw,hd,y),a1=P(-hw,-hd,y+h),b1=P(hw,-hd,y+h),c1=P(hw,hd,y+h),d1=P(-hw,hd,y+h);
+        B.quad(a0,b0,b1,a1,col,k);B.quad(b0,c0,c1,b1,col,k);B.quad(c0,d0,d1,c1,col,k);B.quad(d0,a0,a1,d1,col,k);B.quad(a1,b1,c1,d1,mul(col,1.08),k);B.quad(d0,c0,b0,a0,mul(col,.6),k);
+      },
+      /* gable roof; ridge along local x */
+      roof(x,y,z,w,d,h,ry,col,k){
+        const c=Math.cos(ry||0),s=Math.sin(ry||0),hw=w/2+.35,hd=d/2+.35,P=(lx,lz,yy)=>[x+lx*c+lz*s,yy,z-lx*s+lz*c];
+        const a=P(-hw,-hd,y),b=P(hw,-hd,y),cc=P(hw,hd,y),dd=P(-hw,hd,y),r0=P(-hw,0,y+h),r1=P(hw,0,y+h);
+        B.quad(a,b,r1,r0,col,k);B.quad(cc,dd,r0,r1,mul(col,.9),k);B.tri(dd,a,r0,mul(col,.8),k);B.tri(b,cc,r1,mul(col,.8),k);
+      },
+      /* frustum / cone: r1 bottom, r2 top (0 = point) */
+      cyl(x,y,z,r1,r2,h,seg,col,k,ry,cap){
+        const A=(i,rr,yy)=>{const a=(i/seg)*Math.PI*2+(ry||0);return [x+Math.cos(a)*rr,yy,z+Math.sin(a)*rr]};
+        for(let i=0;i<seg;i++){
+          const b0=A(i,r1,y),b1=A(i+1,r1,y),t0=A(i,r2,y+h),t1=A(i+1,r2,y+h),cc=i%2?mul(col,.92):col;
+          if(r2<1e-4)B.tri(b0,b1,[x,y+h,z],cc,k);else B.quad(b0,b1,t1,t0,cc,k);
+          if(cap&&r2>1e-4)B.tri(t0,t1,[x,y+h,z],mul(col,1.1),k);
+        }
+      },
+      ico(x,y,z,rx,ry_,rz,col,k,rnd,jit){
+        const V=ICO.v.map((p,i)=>{const j=1+((rnd?rnd():.5)-.5)*(jit||0);return [x+p[0]*rx*j,y+p[1]*ry_*j,z+p[2]*rz*j]});
+        ICO.f.forEach((f,i)=>B.tri(V[f[0]],V[f[1]],V[f[2]],i%3===0?mul(col,1.07):i%3===1?col:mul(col,.93),k));
+      },
+      post(x,y,z,h,w,col){B.box(x,y,z,w,h,w,0,col,0)}
+    };
+    return B;
+  }
+  const mul=(c,k)=>[c[0]*k,c[1]*k,c[2]*k],mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+  const ICO=(()=>{const t=(1+Math.sqrt(5))/2,v=[[-1,t,0],[1,t,0],[-1,-t,0],[1,-t,0],[0,-1,t],[0,1,t],[0,-1,-t],[0,1,-t],[t,0,-1],[t,0,1],[-t,0,-1],[-t,0,1]].map(p=>{const l=Math.hypot(...p);return p.map(q=>q/l)});
+    return {v,f:[[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]]}})();
+
+  /* ------------------------------------------------------------------ palettes ------------------------------------------------------------------ */
+  const PAL={
+    grass:{a:[.30,.56,.20],b:[.42,.64,.26],rock:[.46,.44,.40],sand:[.78,.72,.52],cap:34},
+    forest:{a:[.17,.40,.15],b:[.26,.50,.20],rock:[.40,.38,.36],sand:[.70,.66,.48],cap:38},
+    desert:{a:[.86,.70,.42],b:[.93,.79,.50],rock:[.62,.45,.32],sand:[.90,.80,.55],cap:999},
+    snow:{a:[.92,.95,.99],b:[.80,.88,.96],rock:[.50,.52,.58],sand:[.85,.90,.95],cap:0},
+    tropical:{a:[.20,.60,.25],b:[.30,.70,.30],rock:[.50,.46,.40],sand:[.95,.88,.65],cap:46},
+    alien:{a:[.45,.25,.60],b:[.30,.45,.62],rock:[.30,.25,.40],sand:[.55,.40,.70],cap:999},
+    volcanic:{a:[.18,.16,.16],b:[.28,.20,.18],rock:[.12,.10,.10],sand:[.20,.17,.15],cap:999}
+  };
+  const SKY={
+    day:{zen:[.18,.42,.85],hor:[.68,.82,.95],sun:[.45,.8,.35],sc:[1,.96,.86],amb:[.55,.58,.68],night:0},
+    dawn:{zen:[.25,.35,.70],hor:[1,.72,.55],sun:[.9,.28,.3],sc:[1,.78,.6],amb:[.46,.46,.56],night:0},
+    sunset:{zen:[.20,.20,.50],hor:[1,.50,.28],sun:[-.8,.22,.3],sc:[1,.62,.38],amb:[.44,.38,.52],night:0},
+    night:{zen:[.01,.02,.07],hor:[.06,.09,.20],sun:[.3,.7,-.4],sc:[.24,.30,.52],amb:[.17,.20,.34],night:1}
+  };
+  const norm3=v=>{const l=Math.hypot(...v)||1;return v.map(x=>x/l)};
+
+  /* ------------------------------------------------------------------ world generation ------------------------------------------------------------------ */
+  function buildWorld(spec,seed){
+    const t0=performance.now(),R=rng(seed),S1=seed&0xffff,S2=(seed>>>3)&0xffff,S3=(seed>>>7)&0xffff;
+    const B=Builder(),pal=PAL[spec.biome],T=SKY[spec.time],night=spec.time==='night',hasWater=spec.river||spec.lake||spec.sea;
+    const ph=R()*6.28,ph2=R()*6.28,ra=14+R()*10,rb=6+R()*6,riverW=5+R()*2,rOff=-30;
+    const riverX=z=>rOff+ra*Math.sin(z*.017+ph)+rb*Math.sin(z*.043+ph2);
+    const lake={x:-48+R()*10,z:38-R()*34,r:24+R()*8};
+    const setR={none:0,village:30,town:42,city:56,castle:46,camp:14}[spec.settlement];
+    let S=null;
+    if(setR){let sx=0,sz=0;if(spec.river)sx=riverX(0)+riverW+setR+7;else if(spec.lake){sx=28;sz=-14}S={x:sx,z:sz,r:setR,h:2.1}}
+    const rr=2+spec.relief*13;
+    function hAt(x,z){
+      let h=2.0+(fbm(x*.011,z*.011,S1,4)-.5)*2*rr;
+      const rd=Math.hypot(x,z);
+      if(spec.biome==='desert')h+=Math.sin(x*.05+fbm(x*.02,z*.02,S2,3)*6)*Math.cos(z*.04)*1.8+fbm(x*.03,z*.03,S3,3)*2;
+      if(spec.mountains>0){const rg=1-Math.abs(fbm(x*.017+9,z*.017-4,S2,4)*2-1);h+=spec.mountains*rg*rg*smooth(55,135,rd)*58+spec.mountains*fbm(x*.03,z*.03,S3,3)*8*smooth(40,120,rd)}
+      if(spec.biome==='volcanic'){const d=Math.hypot(x-70,z+70);h+=Math.max(0,1-d/62)*50-Math.max(0,1-d/9)*11}
+      if(hasWater&&h<1.4)h=1.4-(1.4-h)*.12;
+      if(spec.sea)h=lerp(h,-6,smooth(72,118,rd));
+      if(spec.lake){const d=Math.hypot(x-lake.x,z-lake.z);h=lerp(-2.4,h,smooth(lake.r*.6,lake.r*1.2,d))}
+      if(spec.river){const d=Math.abs(x-riverX(z));h=lerp(Math.min(h,-1.7),h,smooth(riverW*.5,riverW*.5+10,d))}
+      if(S){const m=1-smooth(S.r,S.r+26,Math.hypot(x-S.x,z-S.z));h=lerp(h,S.h,m)}
+      return h;
+    }
+    const slope=(x,z)=>{const e=1.5;return Math.hypot(hAt(x+e,z)-hAt(x-e,z),hAt(x,z+e)-hAt(x,z-e))/(2*e)};
+    const decks=[],roads=[],cols=[],grid=new Map(),gk=(a,b)=>a*4096+b;
+    function addCol(x,z,r){const o={x,z,r};cols.push(o);const a=Math.floor((x-r)/8),b=Math.floor((x+r)/8),c=Math.floor((z-r)/8),d=Math.floor((z+r)/8);for(let i=a;i<=b;i++)for(let j=c;j<=d;j++){const k=gk(i,j);(grid.get(k)||grid.set(k,[]).get(k)).push(o)}}
+    const freeAt=(x,z,r)=>{const a=Math.floor((x-r-3)/8),b=Math.floor((x+r+3)/8),c=Math.floor((z-r-3)/8),d=Math.floor((z+r+3)/8);for(let i=a;i<=b;i++)for(let j=c;j<=d;j++){const l=grid.get(gk(i,j));if(l)for(const o of l)if(Math.hypot(o.x-x,o.z-z)<o.r+r+.4)return false}return true};
+    const land=(x,z,min)=>hAt(x,z)>(min==null?.7:min);
+    const inRoad=(x,z,w)=>{for(const r of roads){const dx=r.bx-r.ax,dz=r.bz-r.az,l2=dx*dx+dz*dz||1,t=clamp(((x-r.ax)*dx+(z-r.az)*dz)/l2,0,1),d=Math.hypot(x-(r.ax+dx*t),z-(r.az+dz*t));if(d<(w||r.w))return true}return false};
+    const rot=(x,z,lx,lz,ry)=>[x+lx*Math.cos(ry)+lz*Math.sin(ry),z-lx*Math.sin(ry)+lz*Math.cos(ry)];
+    const pick=a=>a[Math.floor(R()*a.length)];
+    const jit=(c,a)=>{const k=1+(R()-.5)*a;return [c[0]*k,c[1]*k,c[2]*k]};
+    const WALL=spec.biome==='snow'?[[.55,.38,.24],[.7,.55,.38],[.6,.6,.62]]:spec.biome==='desert'?[[.88,.78,.58],[.82,.68,.48],[.92,.84,.66]]:spec.biome==='alien'?[[.6,.55,.75],[.45,.6,.7]]:spec.biome==='volcanic'?[[.25,.22,.22],[.35,.3,.28]]:[[.86,.8,.66],[.72,.55,.38],[.62,.62,.64],[.9,.88,.82]];
+    const ROOF=spec.biome==='snow'?[[.9,.92,.96],[.55,.3,.22]]:spec.biome==='desert'?[[.7,.4,.28],[.55,.5,.4]]:spec.biome==='tropical'?[[.75,.6,.3],[.6,.4,.25]]:[[.7,.25,.2],[.45,.3,.25],[.35,.38,.45],[.6,.35,.22]];
+    const WIN=night?[1,.8,.45]:[.22,.3,.38];
+    function house(x,z,ry,w,d,h,wall,roof){
+      const hs=[[-w/2,-d/2],[w/2,-d/2],[w/2,d/2],[-w/2,d/2]].map(p=>{const q=rot(x,z,p[0],p[1],ry);return hAt(q[0],q[1])}),base=Math.min(...hs);
+      B.box(x,base-1.4,z,w,h+1.4,d,ry,wall,0);B.roof(x,base+h,z,w,d,Math.min(w,d)*.55,ry,roof,0);
+      const door=rot(x,z,-w*.18,d/2+.03,ry);B.box(door[0],base,door[1],1.1,2,.14,ry,[.28,.17,.1],0);
+      for(const sx of [.26,.7]){const p=rot(x,z,(sx-.5)*w*1.1,d/2+.04,ry);B.box(p[0],base+h*.45,p[1],.9,.9,.12,ry,WIN,night&&R()<.7?4:0)}
+      const sp=rot(x,z,w/2+.04,0,ry);B.box(sp[0],base+h*.45,sp[1],.12,.9,.9,ry+0,WIN,night&&R()<.6?4:0);
+      const ch=rot(x,z,w*.25,-d*.1,ry);B.box(ch[0],base+h+Math.min(w,d)*.2,ch[1],.7,Math.min(w,d)*.55,.7,ry,[.45,.4,.38],0);
+      addCol(x,z,Math.max(w,d)/2+.2);return base;
+    }
+    function bigBuilding(x,z,ry,w,d,h,wall){
+      const base=hAt(x,z);B.box(x,base-1,z,w,h+1,d,ry,wall,0);B.box(x,base+h,z,w*.7,1.4,d*.7,ry,mul(wall,.8),0);B.box(x,base+h+1.4,z,.4,5,.4,ry,[.6,.6,.62],0);
+      const rows=Math.min(14,Math.floor(h/3.2)),cs=Math.floor(w/2.6)-1;
+      for(let r=0;r<rows;r++)for(let c=0;c<=cs;c++){const lx=(c-cs/2)*2.6,p=rot(x,z,lx,d/2+.05,ry),lit=R()<.55;B.box(p[0],base+2+r*3.2,p[1],1.3,1.5,.12,ry,lit?WIN:[.2,.27,.34],lit&&night?4:0)}
+      const rows2=Math.min(8,Math.floor(h/3.2)),cd=Math.floor(d/2.6)-1;
+      for(let r=0;r<rows2;r++)for(let c=0;c<=cd;c++){const lz=(c-cd/2)*2.6,p=rot(x,z,w/2+.05,lz,ry),lit=R()<.5;B.box(p[0],base+2+r*3.2,p[1],.12,1.5,1.3,ry,lit?WIN:[.2,.27,.34],lit&&night?4:0)}
+      addCol(x,z,Math.max(w,d)*.62);
+    }
+    function lamp(x,z){const y=hAt(x,z);B.box(x,y,z,.16,3.6,.16,0,[.2,.2,.22],0);B.box(x,y+3.5,z,.5,.5,.5,0,night?[1,.85,.5]:[.95,.9,.7],4);addCol(x,z,.2)}
+    function well(x,z){const y=hAt(x,z);B.cyl(x,y,z,1.2,1.2,1,10,[.55,.55,.56],0,0,1);B.cyl(x,y+.9,z,.9,.9,.1,10,[.1,.25,.4],0,0,0);B.box(x-1,y,z,.15,3,.15,0,[.4,.28,.18],0);B.box(x+1,y,z,.15,3,.15,0,[.4,.28,.18],0);B.roof(x,y+3,z,2.6,1.6,1,0,[.5,.3,.2],0);addCol(x,z,1.4)}
+    function fenceLine(ax,az,bx,bz){const L=Math.hypot(bx-ax,bz-az),n=Math.max(1,Math.round(L/2)),ang=Math.atan2(-(bz-az),bx-ax);for(let i=0;i<=n;i++){const x=ax+(bx-ax)*i/n,z=az+(bz-az)*i/n,y=hAt(x,z);B.box(x,y,z,.14,1.1,.14,0,[.5,.35,.2],0)}
+      for(let i=0;i<n;i++){const x=ax+(bx-ax)*(i+.5)/n,z=az+(bz-az)*(i+.5)/n,y=hAt(x,z);B.box(x,y+.5,z,L/n,.09,.08,ang,[.55,.4,.25],0);B.box(x,y+.85,z,L/n,.09,.08,ang,[.55,.4,.25],0)}}
+    const findLand=(cx,cz,rad,tries,rmin,sl)=>{for(let i=0;i<(tries||60);i++){const a=R()*6.283,d=(rmin||0)+R()*(rad-(rmin||0)),x=cx+Math.cos(a)*d,z=cz+Math.sin(a)*d;if(Math.abs(x)<125&&Math.abs(z)<125&&land(x,z,.9)&&slope(x,z)<(sl||.25)&&freeAt(x,z,4)&&!inRoad(x,z,4))return [x,z]}return null};
+    const ex=new Set(spec.extras),sc=S?S:{x:0,z:0,r:20};
+
+    /* --- settlement --- */
+    if(S&&spec.settlement==='village'||S&&spec.settlement==='town'){
+      const nH=spec.settlement==='village'?15:34,wellP=[S.x,S.z];
+      roads.push({ax:S.x-S.r*.9,az:S.z,bx:S.x+S.r*.9,bz:S.z,w:1.9},{ax:S.x,az:S.z-S.r*.9,bx:S.x,bz:S.z+S.r*.9,w:1.9});
+      let placed=0;
+      for(let i=0;i<nH*14&&placed<nH;i++){
+        const a=R()*6.283,d=7+Math.sqrt(R())*S.r*.88,x=S.x+Math.cos(a)*d,z=S.z+Math.sin(a)*d;
+        if(!land(x,z,1)||slope(x,z)>.3||inRoad(x,z,5)||!freeAt(x,z,5))continue;
+        const w=5+R()*3,dd=4+R()*3,h=2.8+R()*1.4,ry=Math.atan2(S.x-x,S.z-z)+(R()-.5)*.4,wl=jit(pick(WALL),.08),rf=jit(pick(ROOF),.08);
+        if(spec.settlement==='town'&&R()<.25){house(x,z,ry,w+2,dd+1,h+3.2,wl,rf)}else house(x,z,ry,w,dd,h,wl,rf);
+        const q=rot(x,z,0,dd/2+3,ry);roads.push({ax:x+(q[0]-x)*.6,az:z+(q[1]-z)*.6,bx:S.x,bz:S.z,w:1.1});placed++;
+      }
+      if(ex.has('well')||R()<.9)well(wellP[0]+3,wellP[1]+3);
+      if(ex.has('church')||(spec.settlement==='town')){const p=[S.x-10,S.z-12],y=hAt(p[0],p[1]);if(freeAt(p[0],p[1],6)){B.box(p[0],y-1,p[1],7,8,12,0.3,[.85,.83,.78],0);B.roof(p[0],y+7,p[1],7,12,3.2,.3,[.4,.4,.45],0);const t=rot(p[0],p[1],0,-6.5,.3);B.box(t[0],y-1,t[1],4,17,4,.3,[.8,.78,.72],0);B.cyl(t[0],y+16,t[1],3,0,7,4,[.35,.35,.4],0,.8+Math.PI/4);addCol(p[0],p[1],6);addCol(t[0],t[1],3)}}
+    }
+    if(S&&spec.settlement==='city'){
+      const pitch=17;roads.length=0;
+      for(let g=-S.r;g<=S.r;g+=pitch){roads.push({ax:S.x-S.r,az:S.z+g+pitch/2,bx:S.x+S.r,bz:S.z+g+pitch/2,w:3},{ax:S.x+g+pitch/2,az:S.z-S.r,bx:S.x+g+pitch/2,bz:S.z+S.r,w:3})}
+      for(let gx=-S.r;gx<S.r;gx+=pitch)for(let gz=-S.r;gz<S.r;gz+=pitch){
+        const x=S.x+gx+pitch/2-pitch/2+0,z=S.z+gz,cx=x+pitch*0,cz=z;
+        const px=S.x+gx,pz=S.z+gz,dd=Math.hypot(gx,gz);if(dd>S.r)continue;
+        const bx=px,bz=pz;if(!land(bx,bz,1))continue;
+        const core=1-dd/S.r,h=8+R()*10+core*core*(30+R()*30);
+        bigBuilding(bx,bz,0,9+R()*4,9+R()*4,h,jit(pick([[.55,.58,.64],[.45,.5,.58],[.62,.62,.66],[.7,.66,.6]]),.1));
+      }
+    }
+    if(S&&spec.settlement==='castle'){
+      const y0=S.h,sx=S.x,sz=S.z,W=S.r*.62,wallH=9,stone=[.62,.6,.57],dark=[.5,.48,.46];
+      B.box(sx,y0-1,sz,16,26,16,0,stone,0);for(let i=0;i<8;i++){const a=i/8*6.283;B.box(sx+Math.cos(a)*7.2,y0+25,sz+Math.sin(a)*7.2,1.6,1.6,1.6,0,dark,0)}
+      B.cyl(sx,y0+26,sz,0,0,0,3,stone,0);B.cyl(sx,y0+26,sz,5.5,0,9,6,[.55,.18,.16],0,0);B.box(sx-.1,y0+34,sz,.18,6,.18,0,[.3,.3,.3],0);B.quad([sx,y0+39.5,sz],[sx+3.4,y0+38.5,sz],[sx+3.4,y0+36.8,sz],[sx,y0+37.4,sz],[.85,.15,.15],0);addCol(sx,sz,9);
+      const corners=[[-W,-W],[W,-W],[W,W],[-W,W]];
+      corners.forEach(([cx,cz])=>{const x=sx+cx,z=sz+cz,y=hAt(x,z)-1;B.cyl(x,y,z,4.2,4,wallH+8,10,stone,0,0,0);B.cyl(x,y+wallH+8,z,5,5,1.2,10,dark,0,0,1);B.cyl(x,y+wallH+9.2,z,4.6,0,6,10,[.55,.18,.16],0,0);addCol(x,z,4.6)});
+      const seg=(ax,az,bx,bz,gate)=>{const L=Math.hypot(bx-ax,bz-az),ang=Math.atan2(-(bz-az),bx-ax),n=Math.round(L/2.4);
+        for(let i=0;i<n;i++){const t=(i+.5)/n,x=ax+(bx-ax)*t,z=az+(bz-az)*t;if(gate&&Math.abs(t-.5)<.09)continue;const y=hAt(x,z)-1;B.box(x,y,z,L/n+.05,wallH+1,2.6,ang,stone,0);if(i%2===0)B.box(x,y+wallH+1,z,L/n*.8,1.2,1.2,ang,dark,0);if(i%2===0||true)addCol(x,z,1.7)}
+        if(gate){const x=ax+(bx-ax)*.5,z=az+(bz-az)*.5;const y=hAt(x,z);B.box(x-4.4,y-1,z,3,wallH+4,5,0,dark,0);B.box(x+4.4,y-1,z,3,wallH+4,5,0,dark,0);B.box(x,y+5.6,z,6,wallH-2.6,3,0,dark,0);addCol(x-4.4,z,2.6);addCol(x+4.4,z,2.6)}};
+      seg(sx-W,sz+W,sx+W,sz+W,true);seg(sx+W,sz+W,sx+W,sz-W);seg(sx+W,sz-W,sx-W,sz-W);seg(sx-W,sz-W,sx-W,sz+W);
+      roads.push({ax:sx,az:sz+9,bx:sx,bz:sz+W+30,w:2.4});
+      for(let i=0;i<10;i++){const a=R()*6.283,d=W+12+R()*20,x=sx+Math.cos(a)*d,z=sz+Math.sin(a)*d;if(!land(x,z,1)||slope(x,z)>.3||!freeAt(x,z,5)||inRoad(x,z,4))continue;house(x,z,Math.atan2(sx-x,sz-z),5+R()*2,4+R()*2,3+R(),jit(pick(WALL),.08),jit(pick(ROOF),.08))}
+    }
+    if(S&&spec.settlement==='camp'){
+      const cx=S.x,cz=S.z,y=hAt(cx,cz);
+      const tents=5;for(let i=0;i<tents;i++){const a=i/tents*6.283+.4,x=cx+Math.cos(a)*7,z=cz+Math.sin(a)*7,ry=Math.atan2(cx-x,cz-z);B.roof(x,hAt(x,z),z,2.6,3.6,2.1,ry+Math.PI/2,jit(pick([[.8,.3,.2],[.25,.5,.7],[.85,.75,.4],[.4,.6,.35]]),.1),0);addCol(x,z,2)}
+    }
+    if(ex.has('campfire')||spec.settlement==='camp'){
+      const p=spec.settlement==='camp'?[S.x,S.z]:findLand(sc.x,sc.z,Math.max(40,sc.r+14),80,sc.r*.6,.2)||[10,20],y=hAt(p[0],p[1]);
+      for(let i=0;i<6;i++){const a=i/6*6.283;B.box(p[0]+Math.cos(a)*.7,y,p[1]+Math.sin(a)*.7,.3,.3,.3,a,[.45,.45,.45],0)}
+      B.box(p[0],y,p[1],1.3,.2,.2,.5,[.3,.2,.12],0);B.box(p[0],y,p[1],1.3,.2,.2,-.6,[.3,.2,.12],0);B.cyl(p[0],y+.2,p[1],.45,0,1.1,5,[1,.55,.12],4);B.cyl(p[0],y+.25,p[1],.25,0,.9,5,[1,.85,.3],4);addCol(p[0],p[1],1)
+    }
+    if(ex.has('tents')&&spec.settlement!=='camp'){const p=findLand(sc.x,sc.z,sc.r+40,60,sc.r*.5,.2);if(p)for(let i=0;i<3;i++){const x=p[0]+i*6,z=p[1]+(i%2)*3;if(land(x,z)){B.roof(x,hAt(x,z),z,2.6,3.6,2.1,.3,jit(pick([[.8,.3,.2],[.25,.5,.7],[.85,.75,.4]]),.1),0);addCol(x,z,2)}}}
+
+    /* --- extras --- */
+    if(ex.has('bridge')&&spec.river){
+      const bz=S?S.z+2:0,xc=riverX(bz);let xa=xc,xb=xc;while(hAt(xa,bz)<.55&&xa>xc-40)xa-=1;while(hAt(xb,bz)<.55&&xb<xc+40)xb+=1;
+      xa-=2.5;xb+=2.5;const y=Math.max(.9,Math.max(hAt(xa,bz),hAt(xb,bz))+.1),len=xb-xa,mx=(xa+xb)/2,wd=3.6;
+      B.box(mx,y-.35,bz,len,.35,wd,0,[.55,.38,.22],0);for(let s of [-1,1]){B.box(mx,y+.6,bz+s*(wd/2-.1),len,.12,.14,0,[.5,.34,.2],0);for(let x=xa+1;x<xb;x+=2.4)B.box(x,y,bz+s*(wd/2-.1),.16,.9,.16,0,[.45,.3,.18],0)}
+      for(const px of [xa+len*.3,xa+len*.7])for(const s of [-1,1])B.box(px,-2.2,bz+s*1.2,.5,y+1.9,.5,0,[.4,.28,.18],0);
+      decks.push({x0:xa,x1:xb,z0:bz-wd/2,z1:bz+wd/2,y});roads.push({ax:xb,az:bz,bx:S?S.x:xb+30,bz:S?S.z:bz,w:1.6},{ax:xa,az:bz,bx:xa-25,bz:bz,w:1.6});
+    }
+    if(ex.has('windmill')){const p=findLand(sc.x,sc.z,sc.r+34,80,sc.r*.7,.2)||findLand(0,0,90,80,10,.2);if(p){const y=hAt(p[0],p[1]);B.cyl(p[0],y-.8,p[1],3,1.9,9.5,8,[.88,.82,.7],0,0);B.cyl(p[0],y+8.7,p[1],2.6,0,3.4,8,[.5,.3,.22],0,0);
+      const hub=[p[0],y+7.4,p[1]+2.2];for(let i=0;i<4;i++){const a=i*Math.PI/2+.3;const ex1=[hub[0]+Math.cos(a)*7,hub[1]+Math.sin(a)*7,hub[2]],px=[hub[0]+Math.cos(a+.18)*7,hub[1]+Math.sin(a+.18)*7,hub[2]],cc=[hub[0]+Math.cos(a+.18)*1.2,hub[1]+Math.sin(a+.18)*1.2,hub[2]],c2=[hub[0]+Math.cos(a)*1.2,hub[1]+Math.sin(a)*1.2,hub[2]];B.quad(c2,ex1,px,cc,[.9,.88,.8],0)}
+      B.cyl(hub[0],hub[1],hub[2]-.3,.5,.5,.6,6,[.3,.2,.12],0,Math.PI/2);addCol(p[0],p[1],3.2)}}
+    if(ex.has('farm')){const p=findLand(sc.x,sc.z,sc.r+30,100,sc.r*.5,.14);if(p){const fw=16,fd=11;for(let r=0;r<fd/1.3;r++){const z=p[1]-fd/2+r*1.3,y=hAt(p[0],z);B.box(p[0],y,z,fw,.55,.55,0,r%2?[.85,.72,.2]:[.45,.68,.2],3)}
+      if(ex.has('fence')){fenceLine(p[0]-fw/2-1,p[1]-fd/2-1,p[0]+fw/2+1,p[1]-fd/2-1);fenceLine(p[0]+fw/2+1,p[1]-fd/2-1,p[0]+fw/2+1,p[1]+fd/2+1);fenceLine(p[0]+fw/2+1,p[1]+fd/2+1,p[0]-fw/2-1,p[1]+fd/2+1);fenceLine(p[0]-fw/2-1,p[1]+fd/2+1,p[0]-fw/2-1,p[1]-fd/2-1)}
+      B.box(p[0]+fw/2+4,hAt(p[0]+fw/2+4,p[1])-.5,p[1],6,4,5,0,[.7,.2,.18],0);B.roof(p[0]+fw/2+4,hAt(p[0]+fw/2+4,p[1])+3.5,p[1],6,5,2.2,0,[.35,.3,.28],0);addCol(p[0]+fw/2+4,p[1],3.6)}}
+    else if(ex.has('fence')&&S){const a=R()*6.283,x=S.x+Math.cos(a)*(S.r*.5),z=S.z+Math.sin(a)*(S.r*.5);fenceLine(x,z,x+10,z);fenceLine(x+10,z,x+10,z+8)}
+    if(ex.has('lamps')){
+      const rs=roads.filter(r=>r.w>1.5);rs.forEach(r=>{const L=Math.hypot(r.bx-r.ax,r.bz-r.az),n=Math.floor(L/12);const nx=-(r.bz-r.az)/L,nz=(r.bx-r.ax)/L;for(let i=1;i<n;i++){const t=i/n,x=r.ax+(r.bx-r.ax)*t+nx*(r.w+.9),z=r.az+(r.bz-r.az)*t+nz*(r.w+.9);if(land(x,z,.7)&&freeAt(x,z,.4))lamp(x,z)}});
+      if(!rs.length){const p=findLand(0,0,40,20,0,.3);if(p)lamp(p[0],p[1])}
+    }
+    if(ex.has('tower')){let best=null,bh=-9;for(let i=0;i<70;i++){const a=R()*6.283,d=30+R()*85,x=Math.cos(a)*d,z=Math.sin(a)*d;if(!land(x,z,1)||!freeAt(x,z,5)||inRoad(x,z,5))continue;const h=hAt(x,z)-slope(x,z)*20;if(h>bh){bh=h;best=[x,z]}}
+      if(best){const y=hAt(best[0],best[1]);B.cyl(best[0],y-2,best[1],3.2,2.6,19,10,[.62,.6,.57],0,0);B.cyl(best[0],y+17,best[1],3.6,3.6,1.2,10,[.45,.43,.4],0,0,1);B.cyl(best[0],y+18.2,best[1],3.4,0,5,10,[.5,.2,.18],0,0);B.box(best[0],y+14.5,best[1],1,1,3.4,0,night?[1,.85,.5]:[.2,.27,.34],night?4:0);addCol(best[0],best[1],3.4)}}
+    if(ex.has('pyramids')){const base=[[-72,-40,44],[-98,-18,30],[-48,-70,22]];base.forEach(([x,z,s])=>{if(Math.hypot(x-sc.x,z-sc.z)<sc.r+s)return;const y=hAt(x,z)-1.5;B.cyl(x,y,z,s*.72,0,s*.9,4,[.92,.8,.52],0,Math.PI/4);B.cyl(x,y,z,s*.72,s*.5,s*.18,4,[.82,.7,.45],0,Math.PI/4);addCol(x,z,s*.7)})}
+    if(ex.has('ruins')){const p=findLand(0,0,90,80,25,.2);if(p)for(let i=0;i<9;i++){const a=i/9*6.283,x=p[0]+Math.cos(a)*8,z=p[1]+Math.sin(a)*8,y=hAt(x,z),h=1.5+R()*4.5;B.cyl(x,y-.3,z,.7,.62,h,8,[.72,.7,.65],0,0,1);if(R()<.6)B.box(x+(R()-.5)*3,y,z+(R()-.5)*3,1.6,.5,1,R()*3,[.65,.63,.6],0);addCol(x,z,.8)}}
+    if(ex.has('crystals')||spec.biome==='alien'){const n=spec.biome==='alien'?34:16;for(let i=0;i<n;i++){const p=findLand(0,0,115,10,8,.5);if(!p)continue;const y=hAt(p[0],p[1]),c=pick([[.3,.9,1],[.9,.4,1],[.5,1,.7]]);for(let j=0;j<3;j++){const h=2+R()*(j?3:7),x=p[0]+(R()-.5)*2.4,z=p[1]+(R()-.5)*2.4;B.cyl(x,y,z,.5+R()*.5,0,h,5,c,4,R()*3)}addCol(p[0],p[1],1.4)}}
+    if(ex.has('boats')){let c=0;for(let i=0;i<120&&c<4;i++){const x=(R()-.5)*230,z=(R()-.5)*230;if(hAt(x,z)<-1.3&&Math.abs(x)<110&&Math.abs(z)<110){const ry=R()*6.28;B.box(x,-.2,z,1.7,.75,4.4,ry,[.5,.3,.18],0);B.box(x,.5,z,1.3,.12,3.6,ry,[.7,.5,.3],0);B.box(x,.5,z,.12,3.8,.12,ry,[.35,.25,.15],0);const a=rot(x,z,0,.2,ry),b=rot(x,z,0,-1.6,ry),d=rot(x,z,0,1.6,ry);B.tri([a[0],4,a[1]],[b[0],.9,b[1]],[d[0],.9,d[1]],[.95,.95,.92],0);c++}}}
+    if(ex.has('well')&&!S){const p=findLand(0,0,40,30,0,.2);if(p)well(p[0],p[1])}
+
+    /* --- nature --- */
+    const treeN=Math.round(spec.trees*({grass:260,forest:720,desert:26,snow:380,tropical:540,alien:80,volcanic:20}[spec.biome]));
+    const greens=spec.biome==='tropical'?[[.2,.62,.25],[.28,.7,.3],[.15,.5,.2]]:spec.biome==='alien'?[[.7,.3,.85],[.3,.8,.85],[.9,.5,.6]]:[[.2,.5,.18],[.28,.58,.2],[.35,.6,.22],[.16,.42,.16]];
+    function tree(x,z,type,s){
+      const y=hAt(x,z),trunk=[.38,.26,.16];
+      if(type==='oak'){B.cyl(x,y-.2,z,.3*s,.22*s,2.6*s,6,trunk,0);const c=jit(pick(greens),.15);B.ico(x,y+3.3*s,z,1.7*s,1.4*s,1.7*s,c,3,R,.35);B.ico(x+.6*s,y+2.5*s,z+.3*s,1.1*s,1*s,1.1*s,mul(c,.9),3,R,.3);addCol(x,z,.5*s)}
+      else if(type==='pine'){B.cyl(x,y-.2,z,.26*s,.2*s,1.6*s,6,trunk,0);const g=jit(spec.biome==='snow'?[.14,.34,.26]:[.1,.34,.2],.2);for(let i=0;i<3;i++){const r=(2.1-i*.5)*s;B.cyl(x,y+(1+i*1.7)*s,z,r,0,2.7*s,7,i===2&&spec.biome==='snow'?[.9,.95,.98]:mul(g,1+i*.08),3,R()*3)}addCol(x,z,.45*s)}
+      else if(type==='palm'){const a=R()*6.283,lean=.6;let px=x,pz=z,py=y;for(let i=0;i<5;i++){const nx=px+Math.cos(a)*lean*.5,nz=pz+Math.sin(a)*lean*.5;B.cyl(px,py,pz,.28*s,.24*s,1.4*s,5,[.5,.38,.25],0);px=nx;pz=nz;py+=1.35*s}
+        for(let i=0;i<8;i++){const b=i/8*6.283,L=3.2*s,tip=[px+Math.cos(b)*L,py-.9*s,pz+Math.sin(b)*L],l=[px+Math.cos(b+.3)*.5*s,py+.1,pz+Math.sin(b+.3)*.5*s],r=[px+Math.cos(b-.3)*.5*s,py+.1,pz+Math.sin(b-.3)*.5*s];B.tri(l,r,tip,jit(pick(greens),.2),3)}addCol(x,z,.4*s)}
+      else if(type==='cactus'){const c=[.25,.55,.28];B.cyl(x,y-.1,z,.38*s,.34*s,2.8*s,6,c,0,0,1);if(R()<.7){B.cyl(x+.5*s,y+1.2*s,z,.2*s,.2*s,.9*s,5,c,0,0,1);B.box(x+.38*s,y+1.1*s,z,.5*s,.18*s,.18*s,0,c,0)}addCol(x,z,.5*s)}
+      else if(type==='dead'){B.cyl(x,y-.2,z,.26*s,.12*s,3.2*s,5,[.22,.18,.15],0);B.box(x+.4*s,y+2*s,z,1.2*s,.12*s,.12*s,.5,[.22,.18,.15],0);B.box(x-.4*s,y+2.5*s,z,1*s,.12*s,.12*s,-.7,[.22,.18,.15],0);addCol(x,z,.4*s)}
+      else if(type==='alien'){B.cyl(x,y-.2,z,.2*s,.14*s,3.4*s,5,[.4,.3,.5],0);B.ico(x,y+4.3*s,z,1.2*s,1.7*s,1.2*s,jit(pick(greens),.15),4,R,.2);addCol(x,z,.4*s)}
+    }
+    {let placed=0;const typeFor=()=>{const r=R();switch(spec.biome){case'forest':return r<.65?'pine':'oak';case'snow':return r<.85?'pine':'dead';case'tropical':return r<.7?'palm':'oak';case'desert':return r<.8?'cactus':'dead';case'alien':return 'alien';case'volcanic':return 'dead';default:return r<.75?'oak':'pine'}};
+      for(let i=0;i<treeN*5&&placed<treeN;i++){const x=(R()-.5)*270,z=(R()-.5)*270;if(Math.abs(x)>128||Math.abs(z)>128)continue;
+        if(!land(x,z,.8)||slope(x,z)>.55)continue;if(spec.biome==='grass'||spec.biome==='snow'){if(fbm(x*.035,z*.035,S1+5,2)<.5-spec.trees*.15)continue}
+        if(S&&Math.hypot(x-S.x,z-S.z)<S.r*.8&&R()<.9)continue;if(inRoad(x,z,3)||!freeAt(x,z,.6))continue;
+        if(spec.biome==='tropical'&&hAt(x,z)>6&&R()<.6)continue;
+        tree(x,z,typeFor(),.8+R()*.7);placed++}}
+    /* rocks */
+    {const n=ex.has('rocks')?60:spec.biome==='desert'||spec.biome==='volcanic'?55:spec.mountains>.4?50:22;for(let i=0;i<n;i++){const x=(R()-.5)*250,z=(R()-.5)*250;if(!land(x,z,.7)||!freeAt(x,z,1.6)||inRoad(x,z,3))continue;const s=.5+R()*1.6,y=hAt(x,z);B.ico(x,y+s*.2,z,s*1.3,s*.8,s,jit(pal.rock,.3),0,R,.4);if(s>1)addCol(x,z,s*.9)}}
+    /* flowers + grass */
+    if(['grass','forest','tropical'].includes(spec.biome)){
+      const fn=ex.has('flowers')?520:150;for(let i=0;i<fn;i++){const cx=(R()-.5)*220,cz=(R()-.5)*220;if(!land(cx,cz,.8)||slope(cx,cz)>.4||inRoad(cx,cz,2))continue;const c=pick([[.95,.25,.3],[.98,.85,.2],[.95,.95,.95],[.7,.4,.9],[.95,.55,.2]]);for(let j=0;j<5;j++){const x=cx+(R()-.5)*3,z=cz+(R()-.5)*3,y=hAt(x,z);B.box(x,y,z,.05,.35,.05,0,[.2,.5,.2],3);B.box(x,y+.32,z,.22,.1,.22,R()*3,c,3)}}
+      for(let i=0;i<2600;i++){const x=(R()-.5)*250,z=(R()-.5)*250;if(!land(x,z,.8)||slope(x,z)>.45||inRoad(x,z,2))continue;const y=hAt(x,z),c=jit([.3,.58,.2],.3),h=.5+R()*.4;B.tri([x-.14,y,z],[x+.14,y,z+.04],[x+(R()-.5)*.2,y+h,z+(R()-.5)*.2],c,3)}
+    }
+    if(spec.biome==='snow'){for(let i=0;i<40;i++){const x=(R()-.5)*230,z=(R()-.5)*230;if(!land(x,z,.8)||!freeAt(x,z,1.5))continue;const y=hAt(x,z);B.ico(x,y+.4,z,1.6,.7,1.4,[.97,.98,1],0,R,.2)}}
+    /* clouds */
+    if(!ex.has('nocloud')){const cc=night?[.16,.18,.26]:spec.time==='sunset'?[1,.72,.6]:spec.time==='dawn'?[1,.82,.7]:[1,1,1];for(let i=0;i<16;i++){const cx=(R()-.5)*600,cz=(R()-.5)*600,cy=75+R()*40;for(let j=0;j<4;j++)B.ico(cx+(j-1.5)*16+R()*8,cy+R()*3,cz+R()*10,14+R()*10,4+R()*3,9+R()*5,cc,7,R,.15)}}
+
+    /* --- terrain --- */
+    const N=128,X0=-160,CS=2.5,H=new Float32Array((N+1)*(N+1));for(let i=0;i<=N;i++)for(let j=0;j<=N;j++)H[i*(N+1)+j]=hAt(X0+i*CS,X0+j*CS);
+    const roadCol=spec.settlement==='city'?[.3,.3,.33]:[.6,.5,.36];
+    function terrCol(ha,ny,cx,cz){
+      let c;const n1=fbm(cx*.06,cz*.06,S3,2);
+      if(spec.biome==='snow'){c=mix(pal.b,pal.a,n1);if(ny<.78)c=mix(c,pal.rock,.75);if(ha<.7&&hasWater)c=pal.sand}
+      else{c=mix(pal.a,pal.b,clamp(n1*1.3,0,1));if(ha<.8&&hasWater)c=mix(pal.sand,c,smooth(.3,.8,ha));if(ny<.82)c=mix(c,pal.rock,clamp((.82-ny)*4,0,1));if(ha>pal.cap)c=mix(c,[.96,.97,1],smooth(pal.cap,pal.cap+7,ha))}
+      if(spec.biome==='volcanic'&&ha>36)c=mix(c,[.07,.06,.06],smooth(36,50,ha));
+      if(inRoad(cx,cz))c=mix(c,roadCol,.9);
+      const j=1+(hash(Math.floor(cx*4),Math.floor(cz*4),S1)-.5)*.1;return [c[0]*j,c[1]*j,c[2]*j];
+    }
+    for(let i=0;i<N;i++)for(let j=0;j<N;j++){
+      const x0=X0+i*CS,z0=X0+j*CS,x1=x0+CS,z1=z0+CS,h00=H[i*(N+1)+j],h10=H[(i+1)*(N+1)+j],h01=H[i*(N+1)+j+1],h11=H[(i+1)*(N+1)+j+1];
+      const flip=(i+j)&1,A=[x0,h00,z0],Bv=[x1,h10,z0],C=[x0,h01,z1],D=[x1,h11,z1];
+      const tris=flip?[[A,Bv,D],[A,D,C]]:[[A,Bv,C],[Bv,D,C]];
+      for(const t of tris){const ha=(t[0][1]+t[1][1]+t[2][1])/3,ux=t[1][0]-t[0][0],uy=t[1][1]-t[0][1],uz=t[1][2]-t[0][2],vx=t[2][0]-t[0][0],vy=t[2][1]-t[0][1],vz=t[2][2]-t[0][2];
+        const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx,ny2=Math.abs(ny)/(Math.hypot(nx,ny,nz)||1);B.tri(t[0],t[1],t[2],terrCol(ha,ny2,(t[0][0]+t[1][0]+t[2][0])/3,(t[0][2]+t[1][2]+t[2][2])/3),0)}
+    }
+    /* --- water --- */
+    if(hasWater){
+      const WC=spec.biome==='alien'?[[.28,.1,.5],[.5,.3,.7]]:spec.biome==='volcanic'?[[.8,.15,.03],[1,.5,.1]]:[[.07,.27,.46],[.22,.58,.62]],wk=spec.biome==='volcanic'?4:2,CW=5,NW=64;
+      for(let i=0;i<NW;i++)for(let j=0;j<NW;j++){
+        const x0=X0+i*CW,z0=X0+j*CW;let mn=1e9;for(let a=0;a<=2;a++)for(let b=0;b<=2;b++)mn=Math.min(mn,hAt(x0+a*CW/2,z0+b*CW/2));if(mn>.5)continue;
+        const hc=hAt(x0+CW/2,z0+CW/2),c=mix(WC[1],WC[0],smooth(0,3.5,-hc)),y=0;
+        B.quad([x0,y,z0],[x0+CW,y,z0],[x0+CW,y,z0+CW],[x0,y,z0+CW],c,wk);
+      }
+    }
+    /* --- sky dome --- */
+    {const rs=380,nl=10,nr=24;for(let a=0;a<nl;a++)for(let b=0;b<nr;b++){const p=(la,lo)=>[Math.cos(lo)*Math.cos(la)*rs,Math.sin(la)*rs,Math.sin(lo)*Math.cos(la)*rs],la0=-.3+a/nl*(Math.PI/2+.3),la1=-.3+(a+1)/nl*(Math.PI/2+.3),lo0=b/nr*6.2832,lo1=(b+1)/nr*6.2832;B.quad(p(la0,lo0),p(la0,lo1),p(la1,lo1),p(la1,lo0),[1,1,1],1)}}
+
+    /* --- player start --- */
+    let spawn=null;
+    if(S)spawn={x:S.x,z:S.z+S.r*.8,yaw:0};
+    else{for(let r=0;r<90&&!spawn;r+=5)for(let a=0;a<12&&!spawn;a++){const x=Math.cos(a*.52)*r,z=Math.sin(a*.52)*r;if(land(x,z,.9)&&slope(x,z)<.25&&freeAt(x,z,1.5))spawn={x,z,yaw:R()*6.28}}}
+    if(!spawn)spawn={x:0,z:0,yaw:0};
+    if(S&&(!land(spawn.x,spawn.z,.8)||!freeAt(spawn.x,spawn.z,1.2))){for(let k=0;k<40;k++){const a=R()*6.28,x=S.x+Math.cos(a)*S.r*.7,z=S.z+Math.sin(a)*S.r*.7;if(land(x,z,.9)&&freeAt(x,z,1.5)&&!inRoad(x,z,1)){spawn={x,z,yaw:Math.atan2(x-S.x,z-S.z)+Math.PI};break}}}
+    const groundAt=(x,z)=>{for(const d of decks)if(x>d.x0&&x<d.x1&&z>d.z0&&z<d.z1)return Math.max(d.y,hAt(x,z));return hAt(x,z)};
+    const collide=(x,z,r)=>{const a=Math.floor((x-r-3)/8),b=Math.floor((x+r+3)/8),c=Math.floor((z-r-3)/8),d=Math.floor((z+r+3)/8);for(let i=a;i<=b;i++)for(let j=c;j<=d;j++){const l=grid.get(gk(i,j));if(l)for(const o of l){const dx=x-o.x,dz=z-o.z,dd=Math.hypot(dx,dz),m=o.r+r;if(dd<m&&dd>1e-6){x=o.x+dx/dd*m;z=o.z+dz/dd*m}}}return [x,z]};
+    const fogCol=mix(T.hor,spec.biome==='alien'?[.5,.3,.6]:spec.biome==='volcanic'?[.45,.2,.12]:spec.biome==='snow'?[.85,.9,.95]:T.hor,spec.time==='night'?.2:.45);
+    return {spec,seed,B,data:B.data(),verts:B.count,hAt,groundAt,collide,spawn,sky:T,fogCol,fogDen:.0035+spec.fog*.0105,bounds:128,hasWater,cols:cols.length,ms:Math.round(performance.now()-t0)};
+  }
+
+  /* ------------------------------------------------------------------ WebGL renderer ------------------------------------------------------------------ */
+  const VS=`attribute vec3 aP;attribute vec3 aN;attribute vec3 aC;attribute float aK;
+  uniform mat4 uVP;uniform vec3 uCam;uniform float uT;
+  varying vec3 vW;varying vec3 vN;varying vec3 vC;varying float vK;varying vec3 vL;
+  void main(){vec3 p=aP;float k=aK;
+    if(k>6.5){p.x=mod(p.x+uT*1.5+400.0,800.0)-400.0;}
+    else if(k>2.5&&k<3.5){p.x+=sin(uT*1.6+p.z*.4+p.y*1.3)*.07;p.z+=cos(uT*1.3+p.x*.35)*.05;}
+    else if(k>1.5&&k<2.5){p.y+=sin(p.x*.5+uT*1.4)*.06+cos(p.z*.6+uT*1.1)*.05;}
+    if(k>.5&&k<1.5)p+=uCam;
+    vW=p;vN=aN;vC=aC;vK=k;vL=aP;gl_Position=uVP*vec4(p,1.0);}`;
+  const FS=`#ifdef GL_FRAGMENT_PRECISION_HIGH
+  precision highp float;
+  #else
+  precision mediump float;
+  #endif
+  uniform vec3 uCam,uSun,uSunC,uAmb,uHor,uZen,uFog;uniform float uFogD,uNight,uT;
+  varying vec3 vW;varying vec3 vN;varying vec3 vC;varying float vK;varying vec3 vL;
+  float h21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+  void main(){
+    float k=vK;vec3 col;
+    if(k>.5&&k<1.5){
+      vec3 d=normalize(vL);float y=d.y;vec3 c=mix(uHor,uZen,pow(clamp(y,0.,1.),.55));if(y<0.)c=mix(uHor,uHor*.6,clamp(-y*3.,0.,1.));
+      float s=max(dot(d,uSun),0.);c+=uSunC*(pow(s,900.)*3.+pow(s,10.)*.18*(1.-uNight*.7));
+      if(uNight>.5){vec2 q=floor(d.xz/(abs(d.y)+.3)*70.);float st=step(.985,h21(q));c+=vec3(st)*.9*smoothstep(0.,.3,y);}
+      gl_FragColor=vec4(c,1.);return;}
+    vec3 n=normalize(vN);if(!gl_FrontFacing)n=-n;
+    vec3 V=normalize(uCam-vW);float dist=length(uCam-vW);
+    if(k>1.5&&k<2.5){
+      vec3 wn=normalize(vec3(sin(vW.x*.6+uT*1.2)*.07+cos(vW.z*1.1+uT*1.7)*.05,1.,cos(vW.x*.9-uT*1.5)*.06+sin(vW.z*.7+uT)*.05));
+      float fr=pow(1.-max(dot(V,wn),0.),3.);vec3 refl=mix(uHor,uZen,.4);
+      col=vC*(uAmb*.9+uSunC*.3)+refl*(fr*.75);
+      vec3 r=reflect(-uSun,wn);col+=uSunC*pow(max(dot(r,V),0.),90.)*1.2;
+    }else if(k>3.5&&k<4.5){col=vC;}
+    else if(k>6.5){col=vC*(uAmb*.6+uSunC*.5)+.12*vec3(1.-uNight);}
+    else{float diff=max(dot(n,uSun),0.);float hemi=.55+.45*n.y;col=vC*(uAmb*hemi+uSunC*diff);col+=vC*vec3(1.,.8,.5)*uNight*.55*clamp(1.-dist/16.,0.,1.);}
+    float f=1.-exp(-pow(dist*uFogD,2.));col=mix(col,uFog,clamp(f,0.,1.));
+    gl_FragColor=vec4(col,1.);}`;
+  const m4={
+    persp(fov,a,n,f){const t=1/Math.tan(fov/2);return new Float32Array([t/a,0,0,0,0,t,0,0,0,0,(f+n)/(n-f),-1,0,0,2*f*n/(n-f),0])},
+    mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s}return o},
+    look(e,f){const up=[0,1,0];let s=[f[1]*up[2]-f[2]*up[1],f[2]*up[0]-f[0]*up[2],f[0]*up[1]-f[1]*up[0]];const l=Math.hypot(...s)||1;s=s.map(v=>v/l);const u=[s[1]*f[2]-s[2]*f[1],s[2]*f[0]-s[0]*f[2],s[0]*f[1]-s[1]*f[0]];
+      return new Float32Array([s[0],u[0],-f[0],0,s[1],u[1],-f[1],0,s[2],u[2],-f[2],0,-(s[0]*e[0]+s[1]*e[1]+s[2]*e[2]),-(u[0]*e[0]+u[1]*e[1]+u[2]*e[2]),f[0]*e[0]+f[1]*e[1]+f[2]*e[2],1])}
+  };
+  const GL={gl:null,prog:null,vbo:null,n:0,loc:{},uni:{}};
+  function glInit(cv){
+    const gl=cv.getContext('webgl',{antialias:true,alpha:false})||cv.getContext('experimental-webgl');if(!gl)throw new Error('WebGL is not available in this browser');
+    const sh=(t,src)=>{const s=gl.createShader(t);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error('shader: '+gl.getShaderInfoLog(s));return s};
+    const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,VS));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,FS));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error('link: '+gl.getProgramInfoLog(p));
+    gl.useProgram(p);GL.gl=gl;GL.prog=p;
+    ['aP','aN','aC','aK'].forEach(a=>GL.loc[a]=gl.getAttribLocation(p,a));
+    ['uVP','uCam','uT','uSun','uSunC','uAmb','uHor','uZen','uFog','uFogD','uNight'].forEach(u=>GL.uni[u]=gl.getUniformLocation(p,u));
+    gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);GL.vbo=gl.createBuffer();return gl;
+  }
+  function glUpload(data){const gl=GL.gl;gl.bindBuffer(gl.ARRAY_BUFFER,GL.vbo);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);GL.n=data.length/10}
+  function glDraw(W,P,t,w,h){
+    const gl=GL.gl,u=GL.uni,T=W.sky;gl.viewport(0,0,w,h);gl.clearColor(W.fogCol[0],W.fogCol[1],W.fogCol[2],1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    const cp=Math.cos(P.pitch),f=[-Math.sin(P.yaw)*cp,Math.sin(P.pitch),-Math.cos(P.yaw)*cp],e=[P.x,P.y,P.z];
+    const vp=m4.mul(m4.persp(1.2,w/h,.1,700),m4.look(e,f));
+    gl.useProgram(GL.prog);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,e);gl.uniform1f(u.uT,t);
+    gl.uniform3fv(u.uSun,norm3(T.sun));gl.uniform3fv(u.uSunC,T.sc);gl.uniform3fv(u.uAmb,T.amb);gl.uniform3fv(u.uHor,T.hor);gl.uniform3fv(u.uZen,T.zen);gl.uniform3fv(u.uFog,W.fogCol);gl.uniform1f(u.uFogD,W.fogDen);gl.uniform1f(u.uNight,T.night);
+    gl.bindBuffer(gl.ARRAY_BUFFER,GL.vbo);const S=40,L=GL.loc;
+    gl.enableVertexAttribArray(L.aP);gl.vertexAttribPointer(L.aP,3,gl.FLOAT,false,S,0);
+    gl.enableVertexAttribArray(L.aN);gl.vertexAttribPointer(L.aN,3,gl.FLOAT,false,S,12);
+    gl.enableVertexAttribArray(L.aC);gl.vertexAttribPointer(L.aC,3,gl.FLOAT,false,S,24);
+    gl.enableVertexAttribArray(L.aK);gl.vertexAttribPointer(L.aK,1,gl.FLOAT,false,S,36);
+    gl.drawArrays(gl.TRIANGLES,0,GL.n);
+  }
+
+  /* ------------------------------------------------------------------ overlay, controls, loop ------------------------------------------------------------------ */
+  const css=document.createElement('style');css.textContent=`
+  #v50{position:fixed;inset:0;z-index:100000;background:#000;font:13px system-ui,sans-serif;color:#fff;user-select:none;-webkit-user-select:none;touch-action:none}
+  #v50 canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #v50 .tl{position:absolute;left:14px;top:12px;text-shadow:0 1px 5px #000;pointer-events:none;max-width:60%}#v50 .tl b{font-size:18px}#v50 .tl div{opacity:.88;margin-top:2px}#v50 .tl .k{font-size:11px;opacity:.7;margin-top:6px;line-height:1.5}
+  #v50 .tr{position:absolute;right:12px;top:10px;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  #v50 button{background:#0c1a2ccc;color:#fff;border:1px solid #ffffff44;border-radius:999px;padding:6px 12px;font-size:13px;cursor:pointer;backdrop-filter:blur(4px)}#v50 button:hover{background:#1d3a5acc}
+  #v50 .cross{position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff9;pointer-events:none}
+  #v50 .bar{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:6px;align-items:center;background:#0b1626d9;border:1px solid #ffffff33;border-radius:999px;padding:6px 8px;width:min(560px,92vw);backdrop-filter:blur(6px)}
+  #v50 .bar input{flex:1;background:transparent;border:0;outline:0;color:#fff;font-size:14px;padding:4px 8px;min-width:0}
+  #v50 .sub{position:absolute;left:0;right:0;bottom:64px;text-align:center;text-shadow:0 1px 6px #000;font-size:15px;pointer-events:none;padding:0 16px}
+  #v50 .ld{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#050a14ee;font-size:17px;z-index:2}
+  #v50 .joy{position:absolute;width:110px;height:110px;margin:-55px;border-radius:50%;border:2px solid #fff6;background:#ffffff14;pointer-events:none;display:none}#v50 .joy i{position:absolute;left:35px;top:35px;width:40px;height:40px;border-radius:50%;background:#ffffff77}`;
+  document.head.appendChild(css);
+
+  const P={x:0,y:5,z:0,yaw:0,pitch:0,vy:0,fly:false,ground:true};
+  const K={},TCH={mv:null,lk:null,fx:0,fz:0};
+  const U={el:null,cv:null,world:null,raf:0,t0:0,last:0,shot:false,locked:false,seed:1,spec:null,busy:false,rec:null,drag:null};
+  const worlds=[];
+  let sizeW=0,sizeH=0;
+
+  function sizeCanvas(){
+    const cv=U.cv;if(!cv)return;let d=Math.min(window.devicePixelRatio||1,1.5);const cw=cv.clientWidth||innerWidth,ch=cv.clientHeight||innerHeight;
+    if(cw*ch*d*d>2.2e6)d=Math.sqrt(2.2e6/(cw*ch));
+    sizeW=Math.max(2,Math.round(cw*d));sizeH=Math.max(2,Math.round(ch*d));if(cv.width!==sizeW||cv.height!==sizeH){cv.width=sizeW;cv.height=sizeH}
+  }
+  function ensureUI(){
+    if(U.el&&document.body.contains(U.el))return;
+    const el=document.createElement('div');el.id='v50';
+    el.innerHTML='<canvas></canvas><div class="cross"></div>'
+      +'<div class="tl"><b data-r="t"></b><div data-r="d"></div><div class="k">WASD walk · mouse look (click the world first) · Shift run · Space jump · F fly (Space/C up/down) · V speak a change · T type a change · N new random version · P photo · Esc frees the mouse</div></div>'
+      +'<div class="tr"><button data-a="fly">✈ Fly</button><button data-a="new">🎲 New version</button><button data-a="shot">📷 Photo</button><button data-a="copy">📋 Recipe</button><button data-a="x">✕ Exit</button></div>'
+      +'<div class="sub" data-r="sub"></div>'
+      +'<div class="bar"><button data-a="mic" title="Speak a change (V)">🎤</button><input data-r="in" placeholder="Say or type a change: make it night, add a bridge, more trees…" autocomplete="off"><button data-a="go">Apply</button></div>'
+      +'<div class="joy" data-r="j1"><i></i></div><div class="ld" data-r="ld" style="display:none"></div>';
+    document.body.appendChild(el);U.el=el;U.cv=el.querySelector('canvas');
+    const q=s=>el.querySelector(s);
+    el.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a;
+      if(a==='x')closeWorld();else if(a==='fly')toggleFly();else if(a==='new')editWorld('new version',true);else if(a==='shot')U.shot=true;
+      else if(a==='copy'){try{navigator.clipboard.writeText(JSON.stringify({spec:U.spec,seed:U.seed}));sub('Recipe copied. Paste it to me later with: load world {…}')}catch(e){sub('Could not copy')}}
+      else if(a==='mic')listen();else if(a==='go'){const v=q('[data-r=in]').value.trim();if(v){q('[data-r=in]').value='';editWorld(v)}}});
+    q('[data-r=in]').addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'){const v=e.target.value.trim();if(v){e.target.value='';editWorld(v)}e.target.blur()}if(e.key==='Escape')e.target.blur()});
+    U.cv.addEventListener('mousedown',e=>{U.drag={x:e.clientX,y:e.clientY};if(U.cv.requestPointerLock&&!document.pointerLockElement){try{const r=U.cv.requestPointerLock();if(r&&r.catch)r.catch(()=>{})}catch(er){}}});
+    window.addEventListener('mouseup',()=>{U.drag=null});
+    window.addEventListener('mousemove',e=>{if(!U.el)return;if(document.pointerLockElement===U.cv){look(e.movementX,e.movementY,.0024)}else if(U.drag){look(e.clientX-U.drag.x,e.clientY-U.drag.y,.0035);U.drag={x:e.clientX,y:e.clientY}}});
+    const tj=(t,dx)=>{};
+    U.cv.addEventListener('touchstart',e=>{e.preventDefault();for(const t of e.changedTouches){if(t.clientX<innerWidth/2&&!TCH.mv){TCH.mv={id:t.identifier,x:t.clientX,y:t.clientY};const j=q('[data-r=j1]');j.style.display='block';j.style.left=t.clientX+'px';j.style.top=t.clientY+'px'}else if(!TCH.lk)TCH.lk={id:t.identifier,x:t.clientX,y:t.clientY}}},{passive:false});
+    U.cv.addEventListener('touchmove',e=>{e.preventDefault();for(const t of e.changedTouches){if(TCH.mv&&t.identifier===TCH.mv.id){const dx=clamp((t.clientX-TCH.mv.x)/50,-1,1),dy=clamp((t.clientY-TCH.mv.y)/50,-1,1);TCH.fx=dx;TCH.fz=-dy;const k=q('[data-r=j1] i');k.style.transform='translate('+dx*30+'px,'+dy*30+'px)'}
+      else if(TCH.lk&&t.identifier===TCH.lk.id){look(t.clientX-TCH.lk.x,t.clientY-TCH.lk.y,.005);TCH.lk.x=t.clientX;TCH.lk.y=t.clientY}}},{passive:false});
+    const tend=e=>{for(const t of e.changedTouches){if(TCH.mv&&t.identifier===TCH.mv.id){TCH.mv=null;TCH.fx=TCH.fz=0;q('[data-r=j1]').style.display='none'}if(TCH.lk&&t.identifier===TCH.lk.id)TCH.lk=null}};
+    U.cv.addEventListener('touchend',tend);U.cv.addEventListener('touchcancel',tend);
+  }
+  const sub=t=>{if(U.el){const e=U.el.querySelector('[data-r=sub]');e.textContent=t;clearTimeout(sub.t);sub.t=setTimeout(()=>{if(e.textContent===t)e.textContent=''},6000)}};
+  function look(dx,dy,s){P.yaw-=dx*s;P.pitch=clamp(P.pitch-dy*s,-1.45,1.45)}
+  function toggleFly(){P.fly=!P.fly;P.vy=0;if(U.el)U.el.querySelector('[data-a=fly]').textContent=P.fly?'🚶 Walk':'✈ Fly';sub(P.fly?'Flying: Space up, C down, Shift fast':'Walking')}
+  const keyDown=e=>{
+    if(!U.el)return;const t=e.target;if(t&&t.tagName==='INPUT')return;
+    const k=e.key.length===1?e.key.toLowerCase():e.key;
+    if(['w','a','s','d','c','f','v','t','n','p',' ','Shift','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Escape','Control'].includes(k)){e.stopImmediatePropagation();if(k!=='Escape')e.preventDefault()}
+    if(e.type==='keyup'){K[k]=false;return}
+    if(!K[k]){
+      if(k==='f')toggleFly();else if(k==='v')listen();else if(k==='n')editWorld('new version',true);else if(k==='p')U.shot=true;
+      else if(k==='t'){try{document.exitPointerLock()}catch(er){}setTimeout(()=>U.el&&U.el.querySelector('[data-r=in]').focus(),30)}
+      else if(k==='Escape'&&!document.pointerLockElement)closeWorld();
+    }
+    K[k]=true;
+  };
+  window.addEventListener('keydown',keyDown,true);window.addEventListener('keyup',keyDown,true);
+  window.addEventListener('resize',()=>{if(U.el)sizeCanvas()});
+
+  function step(dt){
+    const W=U.world;if(!W)return;
+    const run=K.Shift,sp=P.fly?(run?34:15):(run?9.5:4.6);
+    let f=(K.w?1:0)-(K.s?1:0)+(K.ArrowUp?1:0)-(K.ArrowDown?1:0)+TCH.fz,r=(K.d?1:0)-(K.a?1:0)+TCH.fx;
+    if(K.ArrowLeft)P.yaw+=1.8*dt;if(K.ArrowRight)P.yaw-=1.8*dt;
+    const l=Math.hypot(f,r);if(l>1){f/=l;r/=l}
+    const cp=P.fly?Math.cos(P.pitch):1,fx=-Math.sin(P.yaw)*cp,fz=-Math.cos(P.yaw)*cp,fy=P.fly?Math.sin(P.pitch):0,rx=Math.cos(P.yaw),rz=-Math.sin(P.yaw);
+    let nx=P.x+(fx*f+rx*r)*sp*dt,nz=P.z+(fz*f+rz*r)*sp*dt;
+    const B=W.bounds*(P.fly?1.15:1);nx=clamp(nx,-B,B);nz=clamp(nz,-B,B);
+    if(!P.fly){
+      if(W.hAt(nx,nz)<-1.15){if(W.hAt(nx,P.z)>=-1.15){nz=P.z}else if(W.hAt(P.x,nz)>=-1.15){nx=P.x}else{nx=P.x;nz=P.z}}
+      const c=W.collide(nx,nz,.35);nx=c[0];nz=c[1];
+    }
+    P.x=nx;P.z=nz;
+    const g=W.groundAt(P.x,P.z);
+    if(P.fly){P.y+=((K[' ']?1:0)-(K.c||K.Control?1:0)+fy*f)*sp*dt*.9+0;P.y=Math.max(P.y,g+1.2)}
+    else{
+      const target=Math.max(g,-.85)+1.7;
+      if(P.ground&&K[' ']){P.vy=5.4;P.ground=false}
+      if(P.ground){P.y+=(target-P.y)*Math.min(1,dt*14);if(P.y<target-.9)P.y=target-.9}else{P.vy-=14*dt;P.y+=P.vy*dt;if(P.y<=target){P.y=target;P.vy=0;P.ground=true}}
+      if(P.ground&&P.y>target+.25){P.ground=false}
+    }
+  }
+  function frame(now){
+    U.raf=0;if(!U.el||!U.world)return;
+    const dt=Math.min(.05,(now-U.last)/1000||.016);U.last=now;
+    try{
+      step(dt);sizeCanvas();glDraw(U.world,P,(now-U.t0)/1000,sizeW,sizeH);
+      if(U.shot){U.shot=false;const a=document.createElement('a');a.href=U.cv.toDataURL('image/png');a.download='vision-world.png';a.click();sub('Photo saved')}
+    }catch(e){console.error('PACK 50 frame',e);sub('Rendering error: '+(e.message||e));return}
+    U.raf=requestAnimationFrame(frame);
+  }
+  function setPlayer(W,keep){
+    if(keep&&Math.abs(P.x)<W.bounds&&Math.abs(P.z)<W.bounds&&W.hAt(P.x,P.z)>-1){P.y=W.groundAt(P.x,P.z)+1.7;return}
+    P.x=W.spawn.x;P.z=W.spawn.z;P.yaw=W.spawn.yaw;P.pitch=-.05;P.vy=0;P.ground=true;P.y=W.groundAt(P.x,P.z)+1.7;
+  }
+  async function showWorld(spec,seed,keep,label){
+    ensureUI();const ld=U.el.querySelector('[data-r=ld]');ld.style.display='flex';ld.textContent=label||'Building your world…';
+    await new Promise(r=>setTimeout(r,40));
+    try{
+      if(!GL.gl||GL.gl.canvas!==U.cv)glInit(U.cv);
+      const W=buildWorld(spec,seed);glUpload(W.data);W.data=null;
+      U.world=W;U.spec=spec;U.seed=seed;setPlayer(W,keep);U.t0=performance.now();U.last=U.t0;
+      U.el.querySelector('[data-r=t]').textContent=spec.title||'My world';U.el.querySelector('[data-r=d]').textContent=describe(spec);
+      worlds.unshift({spec,seed,t:Date.now()});if(worlds.length>10)worlds.pop();try{store.set('v50last',JSON.stringify({spec,seed}))}catch(e){}
+      sizeCanvas();if(!U.raf)U.raf=requestAnimationFrame(frame);
+      ld.style.display='none';return W;
+    }catch(e){console.error('PACK 50',e);ld.textContent='Could not build the world: '+(e.message||e)+'  (press ✕ Exit)';return null}
+  }
+  async function openWorld(text,seed){
+    if(U.busy)return null;U.busy=true;
+    try{
+      const spec=typeof text==='string'?await specFromText(text,null):clean(text);
+      const sd=seed||((Math.random()*2147483647)|0)||1;
+      const W=await showWorld(spec,sd,false);
+      if(W){addMsg('bot','<div class="cap">🌍 <b>'+esc2(spec.title)+'</b> · '+esc2(describe(spec))+'<br><button data-v50="enter" style="margin-top:6px">Enter world again</button></div>').querySelector('[data-v50]').onclick=()=>showWorld(U.spec,U.seed,false);
+        say('Your world is ready: '+describe(spec)+'. Click to look around and use W A S D to walk.')}
+      return W;
+    }finally{U.busy=false}
+  }
+  async function editWorld(text,newSeed){
+    if(U.busy||!U.spec)return;U.busy=true;sub('“'+text+'”');
+    try{
+      const spec=newSeed&&text==='new version'?U.spec:await specFromText(text,U.spec);
+      const reseed=newSeed||/\b(new|another|different|random|reshuffle|shuffle|regenerate)\b/i.test(text);
+      await showWorld(spec,reseed?((Math.random()*2147483647)|0)||1:U.seed,!reseed,'Reshaping the world…');
+      sub('Done: '+describe(spec));
+    }finally{U.busy=false}
+  }
+  function closeWorld(){
+    try{document.exitPointerLock()}catch(e){}
+    if(U.raf){cancelAnimationFrame(U.raf);U.raf=0}
+    try{if(U.rec)U.rec.stop()}catch(e){}
+    if(U.el){U.el.remove();U.el=null}U.world=null;GL.gl=null;Object.keys(K).forEach(k=>K[k]=false);TCH.fx=TCH.fz=0;TCH.mv=TCH.lk=null;
+  }
+  function listen(){
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(!SR){sub('Voice input is not supported in this browser. Press T and type instead.');return}
+    try{if(U.rec)U.rec.stop()}catch(e){}
+    const r=new SR();U.rec=r;r.lang=navigator.language||'en-US';r.interimResults=true;r.maxAlternatives=1;
+    sub('🎤 Listening…');let fin='';
+    r.onresult=e=>{let s='';for(let i=0;i<e.results.length;i++)s+=e.results[i][0].transcript;fin=s;if(e.results[e.results.length-1].isFinal){sub('“'+s+'”');editWorld(s)}else sub('🎤 '+s)};
+    r.onerror=e=>sub('Voice error: '+(e.error||'unknown')+'. Press T to type instead.');
+    r.onend=()=>{U.rec=null};
+    try{r.start()}catch(e){sub('Could not start the microphone')}
+  }
+
+  /* ------------------------------------------------------------------ chat ------------------------------------------------------------------ */
+  const LOC=/\b(?:village|town|city|island|valley|forest|jungle|desert|mountains?|world|landscape|scene|kingdom|castle|farm|beach|camp|campsite|harbou?r|planet|ruins|swamp|canyon|lake|river|ocean|savanna|tundra|arctic|hamlet|metropolis|volcano|oasis|countryside|meadow|temple|cottage|wilderness|fantasy land|playground)\b/;
+  const BAD=/\b(?:model|game|app|application|website|web ?site|logo|poster|picture|image|photo|story|song|poem|essay|list|plan|chart|slide|deck|document|report|pdf|code|script|function|program|database|email|quiz|animation|video|simulation|hologram|ar\b|flashcards?|presentation|summary|diagram|table|spreadsheet|mind ?map|timeline|storyboard|3d ?lab|print)\b/;
+  const _route50=route;
+  route=async function(t){
+    const s=String(t).trim(),l=s.toLowerCase();
+    if(s.length<280){
+      let m;
+      if(/^(?:please\s+)?(?:enter|open|go (?:back )?(?:in)?to|resume|return to)\s+(?:my |the |our )?(?:last |previous )?(?:3d )?world\b/.test(l)){
+        let w=worlds[0];if(!w){try{w=JSON.parse(store.get('v50last','null'))}catch(e){}}
+        if(w){showWorld(clean(w.spec),w.seed,false);return true}botSay('You have not built a world yet. Try: "build a village with a river".',{silent:true});return true}
+      if((m=s.match(/^(?:please\s+)?load (?:the |my )?world\s*(\{[\s\S]*\})\s*$/i))){try{const j=JSON.parse(m[1]);openWorld(clean(j.spec),j.seed|0||1)}catch(e){botSay('That recipe could not be read.',{silent:true})}return true}
+      if(/^(?:open |start |launch )?(?:the )?(?:voice[- ]to[- ])?(?:3d |three[- ]?d )?world[- ]?builder\b/.test(l)||/^(?:voice|speak) (?:a |my )?world\b/.test(l)){botSay('Tell me what to build and I will make a world you can walk through, for example "build a village with a river", "create a snowy mountain with a castle" or "make a desert with pyramids at sunset". After that you can say things like "make it night" or "add a bridge".',{silent:true});return true}
+      if((m=l.match(/^(?:please\s+)?(?:vision[, ]+)?(?:can you\s+|could you\s+)?(?:build|create|make|generate|design|imagine|construct|conjure|spawn)\s+(?:me\s+)?(?:a|an|the|some|my)?\s*(.+)$/))&&!BAD.test(l)&&LOC.test(m[1])){openWorld(s);return true}
+      if(/^(?:please\s+)?(?:take me (?:to|into|inside)|let me (?:walk|fly|explore|wander)(?: in| through| around| into)?|i want to (?:walk|explore|fly|wander)(?: in| through| around| into)?|show me|walk me through|fly me over)\s+(?:a |an |the |some )?(?:3d |walkable )?(.+)$/.test(l)&&LOC.test(l)&&!BAD.test(l)&&!/\b(?:what|how|why|who|when|where)\b/.test(l.split(' ').slice(0,3).join(' '))){openWorld(s);return true}
+    }
+    return _route50(t);
+  };
+  window.V50={version:50,parseWords,specFromText,clean,buildWorld,openWorld,editWorld,closeWorld,showWorld,P,U,GL,worlds,describe,describeSpec:describe,rng,fbm};
+  console.log('PACK 50 loaded: Voice-to-3D World Builder');
+})()}catch(e){console.error('PACK 50 failed:',e)}
+/* ================= END PACK 50 ================= */
 </script>
 </body>
 </html>
