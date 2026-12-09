@@ -18438,7 +18438,7 @@ try{(function(){
   console.log('PACK 51 loaded: Eye Control');
 })()}catch(e){console.error('PACK 51 failed:',e)}
 /* ================= END PACK 51 ================= */
-/* ================= PACK 51: Evolve — Vision writes, tests and installs its own new features ================= */
+/* ================= PACK 53: Evolve — Vision writes, tests and installs its own new features ================= */
 /* Paste anywhere after your other packs, before the closing script tag. Load this one LAST so its commands win.                                */
 /* Say:  "give yourself a feature that rolls dice and keeps score"  ·  "teach yourself to convert currencies"  ·  "evolve: a pomodoro timer window"   */
 /*       "my features" (list / switch off / remove / view code / roll back)  ·  "improve dice roller: make it 3D"  ·  "disable all features"      */
@@ -18451,7 +18451,7 @@ try{(function(){
 /*  • A feature that stops answering is shut down. If the page ever failed to load cleanly, features start switched off ("safe mode").           */
 /*  • Remove, disable or roll back any feature at any time. Add #safe to the page address to start with all features off.                       */
 try{(function(){
-  if(window.__pack51)return;window.__pack51=1;
+  if(window.__pack53)return;window.__pack53=1;
   const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
   const SCR_CLOSE='<'+'/script>';
   const CAPS=['chat','window','store','ai','speak','net'];
@@ -18497,7 +18497,7 @@ try{(function(){
     const rep=e=>{try{send({t:'err',m:String(e&&e.message||e).slice(0,300)})}catch(x){}};
     addEventListener('error',e=>rep(e.error||e.message));addEventListener('unhandledrejection',e=>rep(e.reason));
     addEventListener('message',async e=>{
-      if(e.source!==parent)return;const m=e.data;if(!m||!m.__v51)return;
+      if(e.source!==parent)return;const m=e.data;if(!m||!m.__v53)return;
       if(m.t==='ret'){const p=pend.get(m.i);if(p){pend.delete(m.i);m.err?p.rej(new Error(m.err)):p.res(m.v)}}
       else if(m.t==='ping')send({t:'pong'});
       else if(m.t==='start'){for(const f of H.start){try{await f()}catch(x){rep(x)}}}
