@@ -18438,6 +18438,687 @@ try{(function(){
   console.log('PACK 51 loaded: Eye Control');
 })()}catch(e){console.error('PACK 51 failed:',e)}
 /* ================= END PACK 51 ================= */
+/* ================= PACK 51: Evolve — Vision writes, tests and installs its own new features ================= */
+/* Paste anywhere after your other packs, before the closing script tag. Load this one LAST so its commands win.                                */
+/* Say:  "give yourself a feature that rolls dice and keeps score"  ·  "teach yourself to convert currencies"  ·  "evolve: a pomodoro timer window"   */
+/*       "my features" (list / switch off / remove / view code / roll back)  ·  "improve dice roller: make it 3D"  ·  "disable all features"      */
+/* HOW IT STAYS SAFE (this matters, because code is being written by an AI):                                                                   */
+/*  • Every feature runs inside a locked iframe (sandbox, no same-origin) with a Content-Security-Policy that blocks ALL network, storage, and      */
+/*    access to this page. It can only talk to VISION through a small SDK (`vision.say / ask / store / window / net`).                          */
+/*  • You see what it wants (capabilities + the code) and tick what to allow. Nothing installs without your click.                              */
+/*  • It is tested in the cage first; if the test fails, Vision reads the error and rewrites the feature itself (up to 2 repairs).                 */
+/*  • Web access only to hosts you approve (https only, never localhost/private addresses). Feature output is HTML-sanitised before it appears.    */
+/*  • A feature that stops answering is shut down. If the page ever failed to load cleanly, features start switched off ("safe mode").           */
+/*  • Remove, disable or roll back any feature at any time. Add #safe to the page address to start with all features off.                       */
+try{(function(){
+  if(window.__pack51)return;window.__pack51=1;
+  const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const SCR_CLOSE='<'+'/script>';
+  const CAPS=['chat','window','store','ai','speak','net'];
+  const CAP_INFO={chat:'answer chat messages that match its triggers',window:'show its own floating window',store:'remember data (private to itself, up to 1 MB)',ai:'ask your AI model questions (sends text to Groq)',speak:'speak out loud',net:'fetch from the web hosts listed below (https only)'};
+  const LS='v51plugins';
+
+  /* ------------------------------------------------------------------ persistence ------------------------------------------------------------------ */
+  let PLUG=[];
+  function loadAll(){try{const j=JSON.parse(store.get(LS,'[]'));PLUG=Array.isArray(j)?j.filter(p=>p&&p.id&&typeof p.code==='string'):[]}catch(e){PLUG=[]}}
+  function saveAll(){try{store.set(LS,JSON.stringify(PLUG))}catch(e){toast('Could not save features (storage full?)')}}
+  const find=k=>{k=String(k||'').toLowerCase().trim();return PLUG.find(p=>p.id===k)||PLUG.find(p=>p.name.toLowerCase()===k)||PLUG.find(p=>p.name.toLowerCase().includes(k)||p.id.includes(k.replace(/\s+/g,'-')))};
+
+  /* ------------------------------------------------------------------ safe HTML for replies ------------------------------------------------------------------ */
+  const OKT=new Set(['B','I','EM','STRONG','BR','P','UL','OL','LI','CODE','PRE','H3','H4','SPAN','DIV','TABLE','THEAD','TBODY','TR','TD','TH','SMALL','HR','A','BLOCKQUOTE','U','S']);
+  const DROP=/^(SCRIPT|STYLE|IFRAME|OBJECT|EMBED|LINK|META|SVG|MATH|FORM|INPUT|BUTTON|TEXTAREA|SELECT|IMG|VIDEO|AUDIO|BASE|TEMPLATE|NOSCRIPT|CANVAS|SOURCE|TRACK|PICTURE|FRAME|FRAMESET|APPLET)$/;
+  function sanitize(html){
+    const d=new DOMParser().parseFromString('<body>'+String(html==null?'':html).slice(0,20000)+'</body>','text/html');
+    const walk=n=>{Array.from(n.childNodes).forEach(c=>{
+      if(c.nodeType===3)return;if(c.nodeType!==1){c.remove();return}
+      if(DROP.test(c.tagName)){c.remove();return}
+      if(!OKT.has(c.tagName)){walk(c);c.replaceWith(...Array.from(c.childNodes));return}
+      Array.from(c.attributes).forEach(a=>{if(!(c.tagName==='A'&&a.name==='href'))c.removeAttribute(a.name)});
+      if(c.tagName==='A'){const h=c.getAttribute('href')||'';if(/^https:\/\//i.test(h)){c.setAttribute('target','_blank');c.setAttribute('rel','noopener noreferrer')}else c.removeAttribute('href')}
+      walk(c)})};
+    walk(d.body);return d.body.innerHTML;
+  }
+
+  /* ------------------------------------------------------------------ the cage: sandboxed iframe + SDK ------------------------------------------------------------------ */
+  /* This function's source is copied INTO the iframe. It must not reference anything outside itself. */
+  function PRELUDE(){
+    const pend=new Map();let seq=0;const H={msg:[],start:[]};
+    const send=m=>{m.__v51=1;parent.postMessage(m,'*')};
+    const call=(op,args)=>new Promise((res,rej)=>{const i=++seq;pend.set(i,{res,rej});send({t:'call',i,op,args});setTimeout(()=>{if(pend.has(i)){pend.delete(i);rej(new Error('vision.'+op+' timed out'))}},70000)});
+    const api={
+      say:(h,o)=>call('say',{h:String(h==null?'':h),o:o||{}}),toast:t=>call('toast',{t:String(t)}),speak:t=>call('speak',{t:String(t)}),
+      ask:(p,o)=>call('ask',{p:String(p),o:o||{}}),
+      store:{get:k=>call('sget',{k:String(k)}),set:(k,v)=>call('sset',{k:String(k),v:JSON.stringify(v)}),del:k=>call('sdel',{k:String(k)})},
+      net:{fetch:(u,o)=>call('net',{u:String(u),o:o||{}})},
+      window:{show:o=>call('wshow',o||{}),hide:()=>call('whide',{}),title:t=>call('wtitle',{t:String(t)})},
+      onMessage:f=>{if(typeof f==='function')H.msg.push(f)},onStart:f=>{if(typeof f==='function')H.start.push(f)},version:1
+    };
+    Object.defineProperty(window,'vision',{value:Object.freeze(api),writable:false,configurable:false});
+    const rep=e=>{try{send({t:'err',m:String(e&&e.message||e).slice(0,300)})}catch(x){}};
+    addEventListener('error',e=>rep(e.error||e.message));addEventListener('unhandledrejection',e=>rep(e.reason));
+    addEventListener('message',async e=>{
+      if(e.source!==parent)return;const m=e.data;if(!m||!m.__v51)return;
+      if(m.t==='ret'){const p=pend.get(m.i);if(p){pend.delete(m.i);m.err?p.rej(new Error(m.err)):p.res(m.v)}}
+      else if(m.t==='ping')send({t:'pong'});
+      else if(m.t==='start'){for(const f of H.start){try{await f()}catch(x){rep(x)}}}
+      else if(m.t==='msg'){let r=null,er=null;for(const f of H.msg){try{r=await f(String(m.text));if(r!=null)break}catch(x){er=String(x&&x.message||x);rep(x)}}
+        send({t:'msgret',i:m.i,r:r==null?null:(typeof r==='object'?{html:String(r.html||'')}:String(r)),err:er})}
+    });
+    send({t:'ready'});
+  }
+  function buildDoc(code){
+    return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+      +'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src \'none\'; form-action \'none\'; frame-src \'none\'; base-uri \'none\'">'
+      +'<style>html,body{margin:0;padding:0;background:#0b1626;color:#dff6ff;font:14px system-ui,sans-serif}body{padding:10px;box-sizing:border-box;min-height:100vh}button{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:999px;padding:6px 12px;cursor:pointer}input,select,textarea{background:#0a1220;color:#dff6ff;border:1px solid #2a557f;border-radius:8px;padding:6px}</style>'
+      +'<script>('+PRELUDE.toString()+')()'+SCR_CLOSE+'</head><body>'+code+'</body></html>';
+  }
+  const RT=new Map();       /* id -> runtime */
+  let rtSeq=0;
+  function spawn(p,opt){
+    opt=opt||{};const key=opt.test?('test'+(++rtSeq)):p.id;
+    if(!opt.test&&RT.has(key))kill(key);
+    const R={key,p,test:!!opt.test,caps:new Set(opt.test?CAPS:(p.caps||[])),hosts:new Set(opt.test?[]:(p.hosts||[])),pend:new Map(),seq:0,ready:false,errors:[],lastPong:Date.now(),rate:{},mem:opt.test?new Map():null,visible:false,wrap:null,frame:null,
+      readyP:null,startedAt:Date.now(),says:[]};
+    const fr=document.createElement('iframe');fr.setAttribute('sandbox','allow-scripts');fr.setAttribute('referrerpolicy','no-referrer');fr.setAttribute('title',p.name);
+    fr.style.cssText='border:0;width:100%;height:100%;background:#0b1626;display:block';
+    const wrap=document.createElement('div');wrap.className='v51win';wrap.style.display='none';
+    wrap.innerHTML='<div class="v51h"><span class="v51t"></span><button data-a="min" title="Minimise">–</button><button data-a="x" title="Close window (feature keeps running)">✕</button></div><div class="v51b"></div>';
+    wrap.querySelector('.v51t').textContent='🧬 '+p.name;wrap.querySelector('.v51b').appendChild(fr);
+    if(opt.test){wrap.style.cssText='position:fixed;left:-9999px;top:0;width:360px;height:300px;display:block;visibility:hidden'}
+    document.body.appendChild(wrap);R.wrap=wrap;R.frame=fr;
+    wireWindow(R);
+    R.readyP=new Promise(res=>{R._ready=res});
+    fr.srcdoc=buildDoc(p.code);
+    RT.set(key,R);
+    R.ping=setInterval(()=>{ if(!RT.has(key)){clearInterval(R.ping);return}
+      try{fr.contentWindow.postMessage({__v51:1,t:'ping'},'*')}catch(e){}
+      if(R.ready&&Date.now()-R.lastPong>12000&&!R.test){const nm=R.p.name;kill(key);const rec=PLUG.find(q=>q.id===p.id);if(rec){rec.enabled=false;saveAll()}toast('Feature “'+nm+'” stopped answering and was switched off.');renderManagerSoon()} },4000);
+    return R;
+  }
+  function kill(key){const R=RT.get(key);if(!R)return;clearInterval(R.ping);try{R.wrap.remove()}catch(e){}RT.delete(key);R.pend.forEach(q=>q.rej&&q.rej(new Error('stopped')));}
+  function toHost(R,m){m.__v51=1;try{R.frame.contentWindow.postMessage(m,'*')}catch(e){}}
+  function wireWindow(R){
+    const w=R.wrap;let drag=null;
+    w.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.a==='x'){w.style.display='none';R.visible=false}else if(b.dataset.a==='min'){w.classList.toggle('mini')}});
+    const h=w.querySelector('.v51h');
+    h.addEventListener('pointerdown',e=>{if(e.target.closest('button'))return;const r=w.getBoundingClientRect();drag={dx:e.clientX-r.left,dy:e.clientY-r.top};h.setPointerCapture(e.pointerId)});
+    h.addEventListener('pointermove',e=>{if(!drag)return;w.style.left=Math.max(0,Math.min(innerWidth-80,e.clientX-drag.dx))+'px';w.style.top=Math.max(0,Math.min(innerHeight-40,e.clientY-drag.dy))+'px';w.style.right='auto';w.style.bottom='auto'});
+    h.addEventListener('pointerup',()=>{drag=null});
+  }
+  function rate(R,k,max,per){const now=Date.now(),a=(R.rate[k]=(R.rate[k]||[]).filter(t=>now-t<per));if(a.length>=max)return false;a.push(now);return true}
+  function blockedHost(h){h=h.toLowerCase();return !h||h==='localhost'||h.endsWith('.local')||h.endsWith('.internal')||/^\d+\.\d+\.\d+\.\d+$/.test(h)||h.includes(':')||h.includes('[')}
+  const NS=(R,k)=>'v51d:'+R.p.id+':'+k;
+  async function hostCall(R,op,a){
+    const need=(c)=>{if(!R.caps.has(c))throw new Error('This feature was not given the “'+c+'” permission.')};
+    switch(op){
+      case 'say':{need('chat');if(!rate(R,'say',24,60000))throw new Error('too many messages');
+        const o=a.o||{},html=o.text===true||!/<[a-z!\/]/i.test(a.h)?esc2(a.h).replace(/\n/g,'<br>'):sanitize(a.h);
+        if(R.test){R.says.push(a.h);return true}
+        addMsg('bot','<div class="cap v51say"><span style="opacity:.6;font-size:11px">🧬 '+esc2(R.p.name)+'</span><br>'+html+'</div>');if(o.speak)hostCall(R,'speak',{t:String(a.h).replace(/<[^>]+>/g,' ')}).catch(()=>{});return true}
+      case 'toast':{need('chat');if(!rate(R,'toast',6,60000))throw new Error('too many toasts');if(!R.test)toast(String(a.t).slice(0,160));return true}
+      case 'speak':{need('speak');if(!rate(R,'speak',10,60000))throw new Error('too much speech');if(!R.test){try{window.V35&&V35.TTS&&V35.TTS.say(String(a.t).slice(0,400),{force:true,max:400})}catch(e){}}return true}
+      case 'ask':{need('ai');if(R.test)return '[test answer]';if(!rate(R,'ask',30,3600000))throw new Error('AI call limit reached (30 per hour)');
+        const o=a.o||{},msgs=[];if(o.system)msgs.push({role:'system',content:String(o.system).slice(0,2000)});msgs.push({role:'user',content:String(a.p).slice(0,8000)});
+        const r=await groq(msgs,{model:CFG.textModel,max:Math.min(+o.max||800,1500),temperature:typeof o.temperature==='number'?Math.max(0,Math.min(1.2,o.temperature)):.5});
+        return String(r||'').replace(/<think>[\s\S]*?<\/think>/g,'').trim()}
+      case 'sget':{need('store');if(R.test)return R.mem.has(a.k)?R.mem.get(a.k):null;try{return store.get(NS(R,a.k),null)}catch(e){return null}}
+      case 'sset':{need('store');if(String(a.v).length>200000)throw new Error('value too large');if(R.test){R.mem.set(a.k,a.v);return true}
+        let tot=0;try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith('v51d:'+R.p.id+':'))tot+=(localStorage.getItem(k)||'').length}}catch(e){}
+        if(tot+String(a.v).length>1000000)throw new Error('storage limit (1 MB) reached');store.set(NS(R,a.k),a.v);return true}
+      case 'sdel':{need('store');if(R.test){R.mem.delete(a.k);return true}try{localStorage.removeItem(NS(R,a.k))}catch(e){}return true}
+      case 'wshow':{need('window');const o=a||{},w=R.wrap;if(R.test){R.visible=true;return true}
+        const W=Math.max(240,Math.min(+o.width||360,innerWidth-24)),H=Math.max(160,Math.min(+o.height||420,innerHeight-24));
+        w.style.cssText='position:fixed;z-index:99990;width:'+W+'px;height:'+H+'px;right:14px;bottom:14px;display:flex';w.classList.remove('mini');R.visible=true;if(o.title)w.querySelector('.v51t').textContent='🧬 '+String(o.title).slice(0,40);return true}
+      case 'whide':{need('window');R.wrap.style.display='none';R.visible=false;return true}
+      case 'wtitle':{need('window');R.wrap.querySelector('.v51t').textContent='🧬 '+String(a.t).slice(0,40);return true}
+      case 'net':{need('net');if(R.test)return {ok:false,status:0,text:'',note:'network is disabled during the test'};
+        let u;try{u=new URL(a.u)}catch(e){throw new Error('bad URL')}
+        if(u.protocol!=='https:')throw new Error('only https is allowed');if(blockedHost(u.hostname))throw new Error('that address is not allowed');
+        if(!R.hosts.has(u.hostname.toLowerCase()))throw new Error('You have not approved “'+u.hostname+'” for this feature.');
+        if(!rate(R,'net',60,3600000))throw new Error('web request limit reached (60 per hour)');
+        const o=a.o||{},m=String(o.method||'GET').toUpperCase();if(m!=='GET'&&m!=='POST')throw new Error('only GET and POST');
+        const hd={};['content-type','accept'].forEach(k=>{const v=o.headers&&(o.headers[k]||o.headers[k[0].toUpperCase()+k.slice(1)]);if(v)hd[k]=String(v).slice(0,100)});
+        const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),15000);
+        try{const r=await fetch(u.href,{method:m,headers:hd,body:m==='POST'?String(o.body||'').slice(0,100000):undefined,credentials:'omit',referrerPolicy:'no-referrer',signal:ac.signal,redirect:'follow'});
+          if(r.url){try{const ru=new URL(r.url);if(ru.hostname.toLowerCase()!==u.hostname.toLowerCase()&&!R.hosts.has(ru.hostname.toLowerCase()))throw new Error('redirected to an unapproved host')}catch(e){if(/unapproved/.test(e.message))throw e}}
+          const t=(await r.text()).slice(0,200000);return {ok:r.ok,status:r.status,text:t}}finally{clearTimeout(tm)}}
+      default:throw new Error('unknown call '+op);
+    }
+  }
+  window.addEventListener('message',async e=>{
+    const m=e.data;if(!m||!m.__v51)return;
+    let R=null;for(const r of RT.values())if(r.frame&&r.frame.contentWindow===e.source){R=r;break}
+    if(!R)return;
+    if(m.t==='ready'){R.ready=true;R.lastPong=Date.now();R._ready(true);toHost(R,{t:'start'})}
+    else if(m.t==='pong')R.lastPong=Date.now();
+    else if(m.t==='err'){R.errors.push(m.m);if(!R.test){const rec=PLUG.find(q=>q.id===R.p.id);if(rec){rec.errors=(rec.errors||0)+1;rec.lastError=m.m}}}
+    else if(m.t==='call'){
+      let v,err=null;try{v=await hostCall(R,m.op,m.args||{})}catch(x){err=String(x&&x.message||x)}
+      toHost(R,{t:'ret',i:m.i,v,err});
+    }else if(m.t==='msgret'){const q=R.pend.get(m.i);if(q){R.pend.delete(m.i);q.res(m)}}
+  });
+  function askPlugin(R,text,timeout){
+    return new Promise((res,rej)=>{const i=++R.seq,tm=setTimeout(()=>{R.pend.delete(i);rej(new Error('no answer in time'))},timeout||4000);
+      R.pend.set(i,{res:v=>{clearTimeout(tm);res(v)},rej});toHost(R,{t:'msg',i,text:String(text).slice(0,400)})});
+  }
+  function startPlugin(p){if(!p.enabled)return null;try{return spawn(p)}catch(e){console.error('PACK 51 start',e);return null}}
+  function css(){
+    const s=document.createElement('style');s.textContent=`
+    .v51win{background:#0b1626;border:1px solid #2a557f;border-radius:12px;overflow:hidden;flex-direction:column;box-shadow:0 12px 40px #000a;resize:both;min-width:220px;min-height:120px}
+    .v51win .v51h{display:flex;align-items:center;gap:6px;padding:5px 8px;background:#12263d;color:#dff6ff;font:12px system-ui,sans-serif;cursor:move;touch-action:none}.v51win .v51t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .v51win .v51h button{background:transparent;border:0;color:#dff6ff;cursor:pointer;font-size:14px}.v51win .v51b{flex:1;min-height:0}.v51win.mini{height:auto!important;min-height:0;resize:none}.v51win.mini .v51b{display:none}
+    .v51card{font:13px/1.5 system-ui,sans-serif;color:#dff6ff;background:linear-gradient(160deg,#0b1626,#101a2e);border:1px solid #1e3a5a;border-radius:14px;padding:12px;max-width:680px}
+    .v51card h4{margin:0 0 4px;font-size:15px}.v51card .k{opacity:.7;font-size:12px}.v51card button{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:999px;padding:4px 11px;font-size:12px;cursor:pointer;margin:3px 4px 0 0}
+    .v51card button.go{background:#1d6b4a;border-color:#2fb27c}.v51card button.no{background:#4a1d27;border-color:#b2475b}.v51card .row{margin-top:8px}.v51card pre{max-height:260px;overflow:auto;background:#070e18;border:1px solid #17304c;border-radius:8px;padding:8px;font-size:11px;white-space:pre-wrap;word-break:break-word}
+    .v51card .ok{color:#7dffb5}.v51card .bad{color:#ffb4a8}.v51card label{display:block;margin:2px 0}.v51card input[type=text]{background:#0a1220;color:#dff6ff;border:1px solid #2a557f;border-radius:8px;padding:4px 8px;width:100%;box-sizing:border-box;margin-top:6px}
+    .v51card .pl{border-top:1px solid #17304c;padding:7px 0}`;
+    document.head.appendChild(s);
+  }
+  css();
+
+  /* ------------------------------------------------------------------ writing features with the AI ------------------------------------------------------------------ */
+  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  const SDK=`THE SANDBOX API (global object \`vision\`, all calls return Promises):
+- vision.say(textOrHtml, {speak:true|false})  show a message in the user's chat. Plain text is fine; simple HTML (b, i, br, ul, li, table, code, a) is allowed, nothing else.
+- vision.toast(text)   small pop-up.      - vision.speak(text)   read aloud.
+- vision.ask(prompt, {system, max, temperature})  ask the user's AI model; resolves to a string.
+- vision.store.get(key) / vision.store.set(key, anyJsonValue) / vision.store.del(key)   private persistent memory (get resolves to the JSON string you saved or null; JSON.parse it).
+- vision.net.fetch(url, {method, headers, body})  -> {ok,status,text}. Only https hosts listed in manifest.hosts and approved by the user.
+- vision.window.show({title,width,height}) / hide() / title(t)  your own floating window; its content is your <body>.
+- vision.onMessage(async text => string | {html} | null)   called when a chat message matches manifest.triggers. Return null to ignore.
+- vision.onStart(fn)   runs once when the feature starts.`;
+  const EXAMPLE=`===MANIFEST===
+{"id":"dice-roller","name":"Dice Roller","description":"Rolls dice you ask for and keeps a running total.","capabilities":["chat","store"],"hosts":[],"triggers":["\\\\broll\\\\s+(\\\\d+)?d(\\\\d+)\\\\b"],"examples":["roll 2d6","roll d20"]}
+===CODE===
+<script>
+vision.onMessage(async (text) => {
+  const m = text.match(/roll\\s+(\\d+)?d(\\d+)/i);
+  if (!m) return null;
+  const n = Math.min(+(m[1] || 1), 50), s = Math.min(+m[2], 1000);
+  const rolls = Array.from({length: n}, () => 1 + Math.floor(Math.random() * s));
+  const total = rolls.reduce((a, b) => a + b, 0);
+  return "🎲 " + rolls.join(" + ") + " = " + total;
+});
+${SCR_CLOSE}
+===END===`;
+  const SYSTEM=`You are the feature-writing engine inside VISION, a personal AI assistant web page. Write ONE small, self-contained mini-app (a "feature") that will run inside a locked sandbox iframe. Reply with EXACTLY this format and nothing else (no markdown fences, no commentary):
+===MANIFEST===
+{one-line JSON}
+===CODE===
+(HTML for inside <body>: your markup, <style> and <script>)
+===END===
+Manifest keys: "id" (lowercase-with-dashes), "name" (2-4 words), "description" (one sentence), "capabilities" (subset of: chat, window, store, ai, speak, net — request only what you really use), "hosts" (https hostnames, only if "net" is used), "triggers" (array of JavaScript regex SOURCE strings, matched case-insensitively against the user's chat messages to activate the feature; [] if it is window-only), "examples" (2-3 realistic chat messages that match the triggers; [] if no triggers).
+${SDK}
+RULES: the code has NO network, NO storage and NO access to the page except through \`vision\`. Never use fetch, XMLHttpRequest, WebSocket, localStorage, sessionStorage, indexedDB, eval, new Function, window.parent, window.top, document.cookie, Workers, external scripts/fonts/images (inline or data: URIs only). Never write an endless loop without yielding (use requestAnimationFrame or setTimeout). Wrap risky code in try/catch. Keep it under ~250 lines. If the feature has a UI, call vision.window.show() when it should appear (for example inside onStart or when triggered) and build the UI in the body with a dark theme (background #0b1626, text #dff6ff, accent #5ee7ff); make it fit narrow widths. Do real, working logic, not placeholders. Chat replies must be correct and useful.
+EXAMPLE OF THE FORMAT:
+${EXAMPLE}`;
+  async function callLLM(request,base,fix){
+    let u='Request from the user: '+request;
+    if(base)u+='\n\nThis changes an EXISTING feature. Its current code is below; keep what works and apply the change. Keep the same "id".\n---CURRENT CODE---\n'+base.code.slice(0,14000)+'\n---END CURRENT CODE---';
+    if(fix)u+='\n\nYour previous attempt had these problems — fix ALL of them and output the complete corrected feature in the required format:\n- '+fix.problems.join('\n- ')+(fix.code?'\n---PREVIOUS CODE---\n'+fix.code.slice(0,14000)+'\n---END PREVIOUS CODE---':'');
+    return String(await groq([{role:'system',content:SYSTEM},{role:'user',content:u}],{model:CFG.textModel,max:7000,temperature:.25})||'');
+  }
+  const slug=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+  function parseGen(raw){
+    raw=String(raw||'').replace(/<think>[\s\S]*?<\/think>/g,'');
+    const a=raw.indexOf('===MANIFEST==='),b=raw.indexOf('===CODE==='),c=raw.lastIndexOf('===END===');
+    if(a<0||b<0)return {ok:false,err:'The reply was not in the required format (missing ===MANIFEST=== or ===CODE===).'};
+    let man;try{man=JSON.parse(raw.slice(a+14,b).trim().replace(/^```(?:json)?|```$/g,''))}catch(e){return {ok:false,err:'The manifest was not valid JSON: '+e.message}}
+    let code=raw.slice(b+9,c>b?c:undefined).trim().replace(/^```(?:html)?\n?|```$/g,'').trim();
+    if(code.length<20)return {ok:false,err:'The code section was empty.'};
+    return normalise(man,code);
+  }
+  function normalise(man,code){
+    man=man||{};const name=String(man.name||'New feature').slice(0,40),id=slug(man.id||name)||'feature';
+    const caps=(Array.isArray(man.capabilities)?man.capabilities:[]).map(String).filter(c=>CAPS.includes(c));
+    const hosts=(Array.isArray(man.hosts)?man.hosts:[]).map(h=>String(h).toLowerCase().trim()).filter(h=>/^[a-z0-9.-]+\.[a-z]{2,}$/.test(h)&&!blockedHost(h));
+    const trig=[];(Array.isArray(man.triggers)?man.triggers:[]).forEach(s=>{s=String(s);if(s.length>200||!s)return;try{const r=new RegExp(s,'i');if(r.test(''))return;trig.push(s)}catch(e){}});
+    const ex=(Array.isArray(man.examples)?man.examples:[]).map(s=>String(s).slice(0,120)).filter(Boolean).slice(0,4);
+    if(hosts.length&&!caps.includes('net'))caps.push('net');
+    return {ok:true,man:{id,name,description:String(man.description||'').slice(0,200),capabilities:caps,hosts,triggers:trig,examples:ex},code};
+  }
+  const BAD=[[/\beval\s*\(/,'uses eval'],[/new\s+Function\b/,'uses new Function'],[/\b(?:window\.)?(?:parent|top)\s*[.\[]/,'reaches for the parent page'],[/\bdocument\.cookie\b/,'touches cookies'],[/\b(?:localStorage|sessionStorage|indexedDB)\b/,'uses browser storage directly (use vision.store)'],
+    [/\bfetch\s*\(/,'calls fetch directly (use vision.net.fetch)'],[/\bXMLHttpRequest\b/,'uses XMLHttpRequest'],[/\bWebSocket\b/,'uses WebSocket'],[/\bsendBeacon\b/,'uses sendBeacon'],[/\bnew\s+(?:Shared)?Worker\b/,'starts a Worker'],[/\bimportScripts\b/,'uses importScripts'],
+    [/<script[^>]+src\s*=/i,'loads an external script'],[/<iframe/i,'embeds an iframe'],[/<link[^>]+href/i,'loads an external stylesheet'],[/\bimport\s*\(/,'uses dynamic import'],[/\bwindow\.open\b/,'opens windows'],[/\b(?:window\.)?location\s*(?:\.|=)/,'changes the location'],[/\bpostMessage\b/,'uses postMessage directly'],
+    [/\bwhile\s*\(\s*(?:true|1)\s*\)/,'has an endless while loop'],[/\bfor\s*\(\s*;\s*;\s*\)/,'has an endless for loop'],[/\bnavigator\.(?:serviceWorker|sendBeacon|mediaDevices|geolocation|clipboard)\b/,'uses browser hardware/services directly']];
+  const scan=code=>BAD.filter(([r])=>r.test(code)).map(([,m])=>'The code '+m+'.');
+  async function sandboxTest(man,code){
+    const R=spawn({id:man.id,name:man.name,code,caps:CAPS,hosts:[]},{test:true}),t0=Date.now(),out={ready:false,errors:[],examples:[],says:[]};
+    const ok=await Promise.race([R.readyP,sleep(3500).then(()=>false)]);out.ready=!!ok;
+    if(!ok){out.errors.push('The feature did not start within 3.5 seconds (it may have a syntax error or block the page).');kill(R.key);return out}
+    await sleep(700);
+    for(const ex of man.examples.slice(0,3)){try{const r=await askPlugin(R,ex,3500);out.examples.push({text:ex,reply:r.r==null?null:(typeof r.r==='string'?r.r:r.r.html),err:r.err||null})}catch(e){out.examples.push({text:ex,reply:null,err:e.message})}}
+    await sleep(300);out.errors=R.errors.slice();out.says=R.says.slice();out.ms=Date.now()-t0;kill(R.key);return out;
+  }
+  async function evaluate(cand){
+    const man=cand.man,issues=scan(cand.code),problems=issues.slice();
+    if(issues.length)return {problems,issues,test:null};
+    const test=await sandboxTest(man,cand.code);
+    test.errors.forEach(e=>problems.push('Runtime error in the sandbox: '+e));
+    man.examples.forEach(ex=>{if(man.triggers.length&&!man.triggers.some(t=>{try{return new RegExp(t,'i').test(ex)}catch(e){return false}}))problems.push('The example “'+ex+'” does not match any of the triggers.')});
+    test.examples.forEach(e=>{if(e.err)problems.push('Example “'+e.text+'” failed: '+e.err);else if(man.capabilities.includes('chat')&&man.triggers.length&&e.reply==null)problems.push('Example “'+e.text+'” got no reply, although it matches a trigger.')});
+    if(man.triggers.length&&!man.capabilities.includes('chat'))problems.push('It has triggers but did not request the "chat" capability.');
+    if(!man.capabilities.includes('window')&&!man.triggers.length)problems.push('It has no triggers and no window, so nothing can ever activate it.');
+    return {problems,issues,test};
+  }
+  async function generate(request,base,onStep){
+    const step=onStep||(()=>{});let attempt=0,cand=null,ev={problems:[]},raw;
+    step('Writing the feature…');raw=await callLLM(request,base,null);
+    for(;;){
+      cand=parseGen(raw);
+      if(!cand.ok){ev={problems:[cand.err],issues:[],test:null}}
+      else{if(base)cand.man.id=base.id;step('Testing it inside the sandbox…');ev=await evaluate(cand)}
+      if(!ev.problems.length||attempt>=2)break;
+      attempt++;step('Found '+ev.problems.length+' problem'+(ev.problems.length>1?'s':'')+'. Reading the errors and rewriting it (attempt '+attempt+' of 2)…');
+      raw=await callLLM(request,base,{code:cand.ok?cand.code:'',problems:ev.problems});
+    }
+    return {cand:cand.ok?cand:null,ev,attempts:attempt,parseError:cand.ok?null:cand.err};
+  }
+
+  /* ------------------------------------------------------------------ install / manage ------------------------------------------------------------------ */
+  function install(man,code,caps,hosts){
+    const now=Date.now();let rec=PLUG.find(p=>p.id===man.id);
+    if(rec){(rec.versions=rec.versions||[]).push({v:rec.v,code:rec.code,caps:rec.caps,hosts:rec.hosts,triggers:rec.triggers,examples:rec.examples,desc:rec.desc,ts:rec.updated||rec.created});if(rec.versions.length>5)rec.versions.shift();rec.v++}
+    else{rec={id:man.id,name:man.name,v:1,versions:[],created:now,errors:0};PLUG.push(rec)}
+    Object.assign(rec,{name:man.name,desc:man.description,caps,hosts,triggers:man.triggers,examples:man.examples,code,enabled:true,updated:now,errors:0,lastError:''});
+    saveAll();kill(rec.id);startPlugin(rec);return rec;
+  }
+  function rollback(p){const v=(p.versions||[]).pop();if(!v)return false;Object.assign(p,{code:v.code,caps:v.caps,hosts:v.hosts,triggers:v.triggers,examples:v.examples,desc:v.desc,v:v.v,updated:Date.now(),errors:0});saveAll();kill(p.id);startPlugin(p);return true}
+  function remove(p){kill(p.id);PLUG=PLUG.filter(q=>q!==p);try{const del=[];for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith('v51d:'+p.id+':'))del.push(k)}del.forEach(k=>localStorage.removeItem(k))}catch(e){}saveAll()}
+  function openWindow(p){const R=RT.get(p.id);if(!R){toast('Switch the feature on first.');return}if(!R.caps.has('window')){toast('This feature has no window.');return}
+    hostCall(R,'wshow',{title:p.name,width:380,height:440}).catch(()=>{})}
+  const ask=(el)=>el;
+  function approvalCard(request,res,base){
+    const c=res.cand,ev=res.ev,man=c&&c.man;
+    const el=addMsg('bot','<div class="v51card"></div>'),box=el.querySelector('.v51card');
+    if(!c){box.innerHTML='<h4>🧬 I could not write a working feature</h4><div class="bad">'+esc2(res.parseError||ev.problems.join(' '))+'</div><div class="k">Try describing it more concretely, for example what it should show and what it should answer to.</div>';return el}
+    const blocked=ev.issues&&ev.issues.length>0,warn=ev.problems.filter(x=>!(ev.issues||[]).includes(x));
+    const exs=ev.test?ev.test.examples:[];
+    box.innerHTML='<h4>🧬 '+(base?'Upgrade ready: ':'New feature ready: ')+esc2(man.name)+'</h4><div>'+esc2(man.description)+'</div>'
+      +'<div class="row"><b>Test in the sandbox</b>'
+      +(blocked?'<div class="bad">✗ Blocked: '+esc2(ev.issues.join(' '))+'</div>':
+        '<div class="'+(ev.test&&ev.test.ready?'ok':'bad')+'">'+(ev.test&&ev.test.ready?'✓ started cleanly in '+ev.test.ms+' ms':'✗ did not start')+'</div>'
+        +exs.map(e=>'<div class="'+(e.reply!=null&&!e.err?'ok':'bad')+'">'+(e.reply!=null&&!e.err?'✓':'✗')+' “'+esc2(e.text)+'” → '+esc2(String(e.reply==null?(e.err||'no reply'):e.reply).replace(/<[^>]+>/g,' ').slice(0,90))+'</div>').join('')
+        +(warn.length?'<div class="bad">'+warn.map(w=>'• '+esc2(w)).join('<br>')+'</div>':'')
+        +(res.attempts?'<div class="k">Vision rewrote it '+res.attempts+' time'+(res.attempts>1?'s':'')+' to fix errors.</div>':''))+'</div>'
+      +'<div class="row"><b>It asks permission to:</b>'+(man.capabilities.length?man.capabilities.map(k=>'<label><input type="checkbox" data-cap="'+k+'" checked> '+esc2(k)+' — '+esc2(CAP_INFO[k])+'</label>').join(''):'<div class="k">nothing special</div>')
+      +(man.hosts.length?'<div class="k">Web hosts:</div>'+man.hosts.map(h=>'<label><input type="checkbox" data-host="'+esc2(h)+'" checked> '+esc2(h)+'</label>').join(''):'')+'</div>'
+      +(man.triggers.length?'<div class="k" style="margin-top:6px">Activates when you say something like: '+man.examples.map(x=>'“'+esc2(x)+'”').join(', ')+'</div>':'')
+      +'<details style="margin-top:6px"><summary class="k">View the code ('+c.code.length+' characters)</summary><pre>'+esc2(c.code)+'</pre></details>'
+      +'<input type="text" data-r="chg" placeholder="Want it different? Type a change, then press “Change it”">'
+      +'<div class="row"><button class="go" data-a="inst"'+(blocked?' disabled':'')+'>Install</button><button data-a="chg">Change it</button><button class="no" data-a="no">Discard</button></div>';
+    box.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a;
+      if(a==='no'){box.innerHTML='<div class="k">Discarded. Nothing was installed.</div>'}
+      else if(a==='inst'){const caps=Array.from(box.querySelectorAll('[data-cap]')).filter(x=>x.checked).map(x=>x.dataset.cap),hosts=Array.from(box.querySelectorAll('[data-host]')).filter(x=>x.checked).map(x=>x.dataset.host);
+        const rec=install(man,c.code,caps,hosts);box.innerHTML='<h4>✅ Installed: '+esc2(rec.name)+' (v'+rec.v+')</h4><div class="k">It starts automatically every time VISION opens. Say “my features” to switch it off, view its code or remove it.</div>'+(man.examples.length?'<div>Try: “'+esc2(man.examples[0])+'”</div>':'')+(caps.includes('window')?'<div class="row"><button data-a="open">Open its window</button></div>':'');
+        box.querySelector('[data-a=open]')&&box.querySelector('[data-a=open]').addEventListener('click',()=>openWindow(rec));try{window.V35&&V35.TTS&&V35.TTS.say('Done. I gave myself a new feature: '+rec.name+'.',{force:false,max:120})}catch(x){}}
+      else if(a==='chg'){const t=box.querySelector('[data-r=chg]').value.trim();if(!t){toast('Type what to change first.');return}box.querySelector('[data-r=chg]').value='';runEvolve(request+'\nChange requested after review: '+t,c.ok===false?base:{id:man.id,code:c.code,name:man.name},el)}
+    });
+    return el;
+  }
+  async function runEvolve(request,base,replaceEl){
+    if(typeof groq!=='function'){botSay('I need the AI connection to write features.',{silent:true});return}
+    const st=addMsg('bot','<div class="v51card"><h4>🧬 Evolving…</h4><div class="k" data-r="s">Starting…</div></div>');
+    const setS=t=>{const e=st.querySelector('[data-r=s]');if(e)e.textContent=t};
+    try{
+      const res=await generate(request,base,setS);if(replaceEl&&replaceEl.remove)replaceEl.remove();
+      st.remove();approvalCard(request,res,base);
+    }catch(e){console.error('PACK 51',e);const s=st.querySelector('.v51card');if(s)s.innerHTML='<h4>🧬 That did not work</h4><div class="bad">'+esc2(e.message||e)+'</div>'}
+  }
+  let mgrEl=null,mgrT=0;
+  function renderManagerSoon(){clearTimeout(mgrT);mgrT=setTimeout(()=>{if(mgrEl&&document.body.contains(mgrEl))renderManager(mgrEl)},150)}
+  function renderManager(el){
+    const box=el.querySelector('.v51card');
+    box.innerHTML='<h4>🧬 My features ('+PLUG.length+')</h4>'+(safeMode?'<div class="bad">Safe mode: features are switched off. <button data-a="resume">Switch them on</button></div>':'')
+      +(PLUG.length?PLUG.map(p=>'<div class="pl" data-id="'+esc2(p.id)+'"><b>'+esc2(p.name)+'</b> <span class="k">v'+p.v+' · '+(p.enabled&&RT.has(p.id)?'<span class="ok">on</span>':'off')+(p.errors?' · <span class="bad">'+p.errors+' error'+(p.errors>1?'s':'')+'</span>':'')+'</span><div class="k">'+esc2(p.desc||'')+'</div>'
+        +'<div class="k">'+(p.caps||[]).map(esc2).join(', ')+((p.hosts||[]).length?' · '+p.hosts.map(esc2).join(', '):'')+'</div>'
+        +'<div>'+((p.caps||[]).includes('window')?'<button data-a="open">Open</button>':'')+'<button data-a="tog">'+(p.enabled?'Switch off':'Switch on')+'</button><button data-a="code">Code</button><button data-a="imp">Improve</button>'+(p.errors?'<button data-a="fix">Fix it</button>':'')+((p.versions||[]).length?'<button data-a="rb">Roll back</button>':'')+'<button data-a="exp">Export</button><button class="no" data-a="rm">Remove</button></div></div>').join('')
+        :'<div class="k">None yet. Try: “give yourself a feature that rolls dice and keeps score”.</div>');
+    if(!el._wired){el._wired=1;box.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a,row=b.closest('[data-id]'),p=row&&PLUG.find(q=>q.id===row.dataset.id);
+      if(a==='resume'){resumeAll();return}if(!p)return;
+      if(a==='open')openWindow(p);
+      else if(a==='tog'){p.enabled=!p.enabled;saveAll();if(p.enabled)startPlugin(p);else kill(p.id)}
+      else if(a==='code'){const d=document.createElement('pre');d.textContent=p.code;row.appendChild(d);b.disabled=true}
+      else if(a==='imp'){const m=document.querySelector('#msg');if(m){m.value='improve '+p.name.toLowerCase()+': ';m.focus()}}
+      else if(a==='fix'){runEvolve('Fix this feature. Its last runtime error was: '+(p.lastError||'unknown'),{id:p.id,code:p.code,name:p.name})}
+      else if(a==='rb'){if(rollback(p))toast('Rolled back to v'+p.v)}
+      else if(a==='exp'){try{await navigator.clipboard.writeText('install feature '+JSON.stringify({name:p.name,description:p.desc,capabilities:p.caps,hosts:p.hosts,triggers:p.triggers,examples:p.examples,code:p.code}));toast('Copied. Paste it into VISION on any device to install.')}catch(x){toast('Could not copy')}}
+      else if(a==='rm'){if(confirm('Remove “'+p.name+'” and its saved data?'))remove(p)}
+      renderManager(el)})}
+  }
+  function showManager(){mgrEl=addMsg('bot','<div class="v51card"></div>');renderManager(mgrEl)}
+
+  /* ------------------------------------------------------------------ boot guard + chat ------------------------------------------------------------------ */
+  let safeMode=false;
+  function resumeAll(){safeMode=false;PLUG.forEach(p=>{if(p.enabled&&!RT.has(p.id))startPlugin(p)});toast('Features switched on.')}
+  function boot(force){
+    loadAll();
+    let flag=0;try{flag=+store.get('v51boot','0')||0}catch(e){}
+    const hashSafe=/(?:^|[#&])safe\b/.test(location.hash);
+    if(!force&&(hashSafe||(flag&&Date.now()-flag<600000))&&PLUG.length){safeMode=true;setTimeout(()=>{try{botSay('🧬 Safe mode: my self-made features are switched off, because '+(hashSafe?'the address has #safe.':'the last session did not finish loading cleanly.')+' Say “resume features” to switch them on.',{silent:true})}catch(e){}},1500);return}
+    try{store.set('v51boot',String(Date.now()))}catch(e){}
+    PLUG.forEach(p=>{if(p.enabled)startPlugin(p)});
+    setTimeout(()=>{try{store.set('v51boot','0')}catch(e){}},5000);
+  }
+  window.addEventListener('pagehide',()=>{try{store.set('v51boot','0')}catch(e){}});
+  const RE_A=/^(?:please\s+)?(?:vision[, ]+)?(?:give yourself|teach yourself|upgrade yourself|build yourself|grow yourself|evolve yourself|extend yourself with)\b\s*(?:a |an |the |some )?(?:new )?(?:feature|ability|skill|power|tool|function|capability)?\s*(?:that |to |which |for |with |:|-)?\s*(.{6,})$/i;
+  const RE_B=/^(?:please\s+)?(?:vision[, ]+)?(?:evolve|self[- ]?evolve|new feature)\s*[:\-]\s*(.{6,})$/i;
+  const RE_C=/^(?:please\s+)?(?:vision[, ]+)?(?:add|create|make|build|write|install|develop)\s+(?:a |an )?(?:new )?(?:vision )?(?:feature|plugin|pack|ability|skill)\s+(?:for you\s+|to yourself\s+)?(?:that |to |which |for |:|-)\s*(.{6,})$/i;
+  const _route51=route;
+  route=async function(t){
+    const s=String(t).trim(),l=s.toLowerCase();let m;
+    if(s.length<2000){
+      if((m=s.match(RE_A)||s.match(RE_B)||s.match(RE_C))){runEvolve(m[1].trim(),null);return true}
+      if(/^(?:install|import) feature\s*\{[\s\S]*\}\s*$/i.test(s)){
+        try{const j=JSON.parse(s.slice(s.indexOf('{')));const c=normalise({name:j.name,description:j.description,capabilities:j.capabilities,hosts:j.hosts,triggers:j.triggers,examples:j.examples},String(j.code||''));
+          const st=addMsg('bot','<div class="v51card"><h4>🧬 Checking the imported feature…</h4></div>');const ev=await evaluate(c);st.remove();approvalCard('imported',{cand:c,ev,attempts:0},null)}catch(e){botSay('That feature recipe could not be read.',{silent:true})}return true}
+      if(s.length<300){
+        if(/^(?:(?:show|list|open|manage|what are)\s+)?(?:me\s+)?(?:my|your|the)\s+(?:self[- ]?made |new |installed |evolved |own )?(?:features|plugins)\s*\??$|^manage features$|^what features have you (?:added|built|made|installed)/i.test(l)){showManager();return true}
+        if(/^(?:disable|turn off|switch off|pause|stop)\s+(?:all\s+)?(?:my\s+|your\s+)?(?:self[- ]?made\s+)?(?:features|plugins)$|^safe mode$/i.test(l)){safeMode=true;Array.from(RT.keys()).forEach(kill);botSay('All self-made features are switched off. Say “resume features” to bring them back.',{silent:true});return true}
+        if(/^(?:enable|resume|start|turn on|switch on)\s+(?:all\s+)?(?:my\s+|your\s+)?(?:self[- ]?made\s+)?(?:features|plugins)$/i.test(l)){resumeAll();botSay('Features are back on.',{silent:true});return true}
+        if(/^undo (?:the )?last (?:feature|upgrade|change)$/i.test(l)){const p=PLUG.slice().sort((a,b)=>(b.updated||0)-(a.updated||0))[0];if(!p)botSay('There is nothing to undo.',{silent:true});else if(rollback(p))botSay('Rolled “'+p.name+'” back to v'+p.v+'.',{silent:true});else{remove(p);botSay('Removed “'+p.name+'”.',{silent:true})}return true}
+        if((m=l.match(/^show (?:me )?(?:the )?code (?:of|for)\s+(.+)$/))){const p=find(m[1]);if(p){addMsg('bot','<div class="v51card"><h4>'+esc2(p.name)+' · v'+p.v+'</h4><pre>'+esc2(p.code)+'</pre></div>');return true}}
+        if((m=l.match(/^(?:roll ?back|revert)\s+(?:the\s+)?(?:feature\s+)?(.+)$/))){const p=find(m[1]);if(p){botSay(rollback(p)?'Rolled “'+p.name+'” back to v'+p.v+'.':'“'+p.name+'” has no earlier version.',{silent:true});return true}}
+        if((m=l.match(/^(?:remove|delete|uninstall)\s+(?:the\s+)?(?:feature\s+|plugin\s+)?(.+)$/))){const p=find(m[1]);if(p&&(/feature|plugin/.test(l)||p.name.toLowerCase()===m[1].trim())){remove(p);botSay('Removed “'+p.name+'” and its saved data.',{silent:true});return true}}
+      }
+      if((m=s.match(/^(?:please\s+)?(?:improve|upgrade|update|change|fix|modify|tweak|extend)\s+(?:the\s+|my\s+)?(?:feature\s+)?(.+?)\s*[:\-]\s*(.{4,})$/i))){const p=find(m[1]);if(p){runEvolve(m[2],{id:p.id,code:p.code,name:p.name});return true}}
+      /* chat triggers of installed features */
+      if(s.length<400&&RT.size){
+        for(const p of PLUG){const R=RT.get(p.id);if(!p.enabled||!R||!R.ready||!R.caps.has('chat')||!(p.triggers||[]).length)continue;
+          let hit=false;for(const tr of p.triggers){try{if(new RegExp(tr,'i').test(s)){hit=true;break}}catch(e){}}if(!hit)continue;
+          try{const r=await askPlugin(R,s,6000);
+            if(r&&r.r!=null){const html=typeof r.r==='string'?esc2(r.r).replace(/\n/g,'<br>'):sanitize(r.r.html);addMsg('bot','<div class="cap v51say"><span style="opacity:.6;font-size:11px">🧬 '+esc2(p.name)+'</span><br>'+html+'</div>');return true}
+          }catch(e){console.warn('PACK 51 feature did not answer',p.id,e.message)}}
+      }
+    }
+    return _route51(t);
+  };
+  boot();
+  window.V51={version:51,plugins:()=>PLUG,RT,spawn,kill,sanitize,scan,parseGen,normalise,sandboxTest,evaluate,generate,install,remove,rollback,hostCall,askPlugin,boot,callLLM,SYSTEM,showManager,runEvolve,safe:()=>safeMode,buildDoc,openWindow};
+  console.log('PACK 51 loaded: Evolve (self-writing features)');
+})()}catch(e){console.error('PACK 51 failed:',e)}
+/* ================= END PACK 51 ================= */
+ /* ================= PACK 52: Sonar Vision — sense movement, gestures and breathing with sound (no camera) ================= */
+/* Paste anywhere after your other packs, before the closing script tag.                                                    */
+/* Say "start sonar". Your speaker plays an (almost) inaudible tone around 19 kHz and your microphone listens to the echo.   */
+/* Moving things shift the echo's frequency (Doppler) and even a person sitting still moves the echo's phase when breathing. */
+/*   • push your hand toward the laptop = "push",  pull it away = "pull",  wave = "wave"  (you choose what each does)       */
+/*   • "is anyone here?"  ·  "how fast am I breathing?"  ·  works in the dark, nothing is recorded or sent anywhere          */
+/* Needs: a laptop/phone speaker + microphone with response above ~18 kHz (calibrate checks this), NOT Bluetooth headsets.   */
+/* Some young people and pets can hear faint 17-20 kHz tones. Keep the volume low, and stop if it is uncomfortable.          */
+try{(function(){
+  if(window.__pack52)return;window.__pack52=1;
+  const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const TAU=Math.PI*2,SOUND=343;
+
+  /* ------------------------------------------------------------------ the signal processing (pure, testable) ------------------------------------------------------------------ */
+  /* Mix the microphone with the carrier (I/Q demodulation) -> one complex sample per 256 audio samples.
+     Complex samples rotating forward = something moving TOWARD the device, backward = AWAY.                                   */
+  function createDSP(fs,f0,cfg){
+    cfg=Object.assign({thr:5,minSegMs:90,gapMs:230,evalEvery:8,win:32},cfg||{});
+    const BLK=256,fb=fs/BLK,W=cfg.win,K=15;
+    const D={fs,f0,fb,t:0,n:0,cfg,blkI:0,blkQ:0,blkN:0,
+      dc:[0,0],dcInit:false,ring:[],ringIdx:0,evalCount:0,floor:null,binFloor:null,level:0,dir:0,act:[],
+      seg:null,segs:[],events:[],dec:{re:0,im:0,n:0},slow:[],gesture:null,spec:[],breath:{bpm:null,conf:0,sig:[]},presence:'unknown',lastPres:0,presHist:[],bpmHist:[],carrier:0,onGesture:null,onSpec:null,onPresence:null};
+    const tw=[];for(let k=1;k<=K;k++){const c=new Float64Array(W),s=new Float64Array(W);for(let m=0;m<W;m++){const w=.5-.5*Math.cos(TAU*(m+.5)/W);c[m]=w*Math.cos(TAU*k*m/W);s[m]=w*Math.sin(TAU*k*m/W)}tw.push([c,s])}
+    const w0=TAU*f0/fs;let phase=0;
+    D.feed=function(x){
+      for(let i=0;i<x.length;i++){
+        const v=x[i];D.blkI+=v*Math.cos(phase);D.blkQ-=v*Math.sin(phase);phase+=w0;if(phase>TAU)phase-=TAU;D.n++;
+        if(++D.blkN===BLK){block(D.blkI/BLK*2,D.blkQ/BLK*2);D.blkI=D.blkQ=0;D.blkN=0}
+      }
+      D.t=D.n/fs;
+    };
+    function block(re,im){
+      if(!D.dcInit){D.dc=[re,im];D.dcInit=true}
+      const a=1-Math.exp(-1/(fb*1.2));D.dc[0]+=(re-D.dc[0])*a;D.dc[1]+=(im-D.dc[1])*a;
+      const yr=re-D.dc[0],yi=im-D.dc[1];D.carrier=Math.hypot(D.dc[0],D.dc[1]);
+      D.ring.push([yr,yi]);if(D.ring.length>W)D.ring.shift();
+      /* decimated stream for breathing: 8 blocks -> 23 Hz, keeps the slow motion (own very slow DC removal later) */
+      D.dec.re+=re;D.dec.im+=im;if(++D.dec.n===8){D.slow.push([D.dec.re/8,D.dec.im/8]);D.dec.re=D.dec.im=D.dec.n=0;if(D.slow.length>fb/8*40)D.slow.shift();if(D.slow.length%47===0)breathing()}
+      if(++D.evalCount%cfg.evalEvery===0&&D.ring.length===W)evaluate();
+    }
+    function evaluate(){
+      let pp=0,pm=0;const row=new Float32Array(2*K);
+      for(let k=0;k<K;k++){
+        const [c,s]=tw[k];let ar=0,ai=0,br=0,bi=0;
+        for(let m=0;m<W;m++){const r=D.ring[m][0],q=D.ring[m][1];ar+=r*c[m]+q*s[m];ai+=q*c[m]-r*s[m];br+=r*c[m]-q*s[m];bi+=q*c[m]+r*s[m]}
+        const P=ar*ar+ai*ai,M=br*br+bi*bi;row[K+k]=P;row[K-1-k]=M;pp+=P;pm+=M;
+      }
+      const tot=pp+pm,norm=Math.max(D.carrier*D.carrier,1e-12);
+      if(D.floor==null)D.floor=tot;
+      const rel=tot/Math.max(D.floor,1e-18);
+      if(rel<cfg.thr*.7)D.floor+=(tot-D.floor)*.02;else if(rel<cfg.thr)D.floor+=(tot-D.floor)*.002;
+      D.floor=Math.max(D.floor,norm*1e-9);
+      const active=rel>cfg.thr;D.level=rel;
+      const dir=tot>0?(pp-pm)/tot:0;D.dir=dir;
+      D.act.push(active?1:0);if(D.act.length>Math.round(10*fb/cfg.evalEvery))D.act.shift();
+      if(!D.binFloor)D.binFloor=Float64Array.from(row);if(!active)for(let k=0;k<2*K;k++)D.binFloor[k]+=(row[k]-D.binFloor[k])*.05;
+      D.spec.push(row);if(D.spec.length>140)D.spec.shift();if(D.onSpec)D.onSpec(row,D.floor);
+      track(active,dir);
+    }
+    const evMs=()=>cfg.evalEvery*BLK/fs*1000;
+    function track(active,dir){
+      const now=D.t,sgn=!active?0:(dir>.3?1:dir<-.3?-1:0);
+      if(active&&sgn!==0){
+        if(D.seg&&D.seg.sign===sgn){D.seg.last=now;D.seg.n++}
+        else{if(D.seg)closeSeg();D.seg={sign:sgn,start:now,last:now,n:1}}
+      }else if(D.seg&&now-D.seg.last>cfg.gapMs/1000){closeSeg()}
+      /* classify a cluster once things have been quiet for a moment */
+      if(!D.seg&&D.segs.length&&now-D.segs[D.segs.length-1].end>cfg.gapMs/1000*1.2)classify();
+    }
+    function closeSeg(){const s=D.seg;D.seg=null;if(!s)return;const dur=(s.last-s.start)*1000+evMs();if(dur>=cfg.minSegMs&&s.n>=2)D.segs.push({sign:s.sign,start:s.start,end:s.last,n:s.n})}
+    function classify(){
+      const S=D.segs.filter(s=>D.t-s.end<2.5);D.segs=[];if(!S.length)return;
+      const m=[];S.forEach(s=>{if(m.length&&m[m.length-1].sign===s.sign&&s.start-m[m.length-1].end<.35)m[m.length-1].end=s.end;else m.push(Object.assign({},s))});
+      const span=m[m.length-1].end-m[0].start;let name=null;
+      if(m.length>=3&&span<2.4)name='wave';
+      else if(m.length===2&&span<1.6)name=m[0].sign>0?'tap':'reverse tap';
+      else if(m.length===1)name=m[0].sign>0?'push':'pull';
+      if(name&&D.onGesture)D.onGesture(name,{t:D.t,segs:m.length});
+      if(name)D.gesture={name,t:D.t};
+    }
+    /* breathing + presence from the slow phase of the echo */
+    function breathing(){
+      const N=D.slow.length,need=Math.round(fb/8*16);
+      if(N<need){presence();return}
+      const take=Math.min(N,Math.round(fb/8*30)),x=D.slow.slice(N-take);
+      let mr=0,mi=0;x.forEach(p=>{mr+=p[0];mi+=p[1]});mr/=take;mi/=take;
+      let vr=0,vi=0,cri=0;x.forEach(p=>{const a=p[0]-mr,b=p[1]-mi;vr+=a*a;vi+=b*b;cri+=a*b});
+      const th=.5*Math.atan2(2*cri,vr-vi),ct=Math.cos(th),st=Math.sin(th),sig=x.map(p=>(p[0]-mr)*ct+(p[1]-mi)*st);
+      D.breath.sig=sig;
+      const fr=fb/8,L=2048,buf=new Float64Array(L);let mean=0;sig.forEach(v=>mean+=v);mean/=sig.length;
+      /* remove linear trend then window */
+      for(let i=0;i<sig.length;i++){const w=.5-.5*Math.cos(TAU*(i+.5)/sig.length);buf[i]=(sig[i]-mean)*w}
+      const df=fr/L,lo=Math.floor(.1/df),hi=Math.ceil(1.6/df),pw=new Float64Array(hi+1);
+      for(let k=lo;k<=hi;k++){let a=0,b=0;const wk=TAU*k/L;for(let i=0;i<sig.length;i++){a+=buf[i]*Math.cos(wk*i);b-=buf[i]*Math.sin(wk*i)}pw[k]=a*a+b*b}
+      let best=-1,bp=0;const bl=Math.floor(.12/df),bh=Math.ceil(.7/df);for(let k=bl;k<=bh;k++)if(pw[k]>bp){bp=pw[k];best=k}
+      const sorted=[];for(let k=lo;k<=hi;k++)sorted.push(pw[k]);sorted.sort((a,b)=>a-b);const med=sorted[sorted.length>>1]||1e-18;
+      /* peak prominence: peak vs the median of the band, using the summed power around the peak */
+      let pk=0;for(let k=Math.max(lo,best-6);k<=Math.min(hi,best+6);k++)pk+=pw[k];
+      const conf=pk/(med*13+1e-18);D.breath.conf=conf;
+      const frac=D.act.length?D.act.reduce((a,b)=>a+b,0)/D.act.length:0;
+      if(conf>12&&frac<.35&&best>0){D.bpmHist.push(best*df*60);if(D.bpmHist.length>5)D.bpmHist.shift();const s=D.bpmHist.slice().sort((a,b)=>a-b);D.breath.bpm=s[s.length>>1]}
+      else{D.bpmHist.length=0;D.breath.bpm=null}
+      presence();
+    }
+    function presence(){
+      const frac=D.act.length?D.act.reduce((a,b)=>a+b,0)/D.act.length:0;
+      let p;
+      if(frac>.06)p='moving';else if(D.breath.bpm!=null)p='still';else p='empty';
+      if(D.t<12)p='calibrating';
+      if(p!==D.presence){D.presHist.push(p);if(D.presHist.length>2)D.presHist.shift();
+        const need=p==='empty'?3:2;if(D.presHist.length>=need-1&&D.presHist.every(q=>q===p)||p==='calibrating'||D.presence==='unknown'){const old=D.presence;D.presence=p;D.presHist.length=0;if(D.onPresence)D.onPresence(p,old)}}
+      else D.presHist.length=0;
+    }
+    return D;
+  }
+  /* tone strength at f vs. quiet neighbours — used by "calibrate" */
+  function goertzel(x,fs,f){const w=TAU*f/fs,c=2*Math.cos(w);let s1=0,s2=0;for(let i=0;i<x.length;i++){const s=x[i]+c*s1-s2;s2=s1;s1=s;}return (s1*s1+s2*s2-c*s1*s2)/(x.length*x.length)*4}
+  const db=v=>10*Math.log10(Math.max(v,1e-20));
+
+  /* ------------------------------------------------------------------ audio + UI ------------------------------------------------------------------ */
+  const OPT=Object.assign({freq:'auto',vol:.25,act:{push:'scroll-down',pull:'scroll-up',wave:'listen',tap:'none'},gest:true,best:19000},(()=>{try{return JSON.parse(store.get('v52opts','{}'))||{}}catch(e){return {}}})());
+  const saveOpt=()=>{try{store.set('v52opts',JSON.stringify(OPT))}catch(e){}};
+  const S={on:false,ctx:null,osc:null,gain:null,stream:null,sp:null,sink:null,dsp:null,panel:null,raf:0,t0:0,cap:null,lastG:null,status:'Off',busy:false,autoStop:0};
+  const ACTS=[['none','nothing'],['listen','start voice listening'],['scroll-down','scroll down'],['scroll-up','scroll up'],['stop-speech','stop speaking']];
+  const css=document.createElement('style');css.textContent=`
+  #v52{position:fixed;right:12px;top:56px;width:330px;z-index:9997;background:linear-gradient(160deg,#0b1626,#101a2e);color:#dff6ff;border:1px solid #1e3a5a;border-radius:14px;padding:10px;font:12px/1.45 system-ui,sans-serif;box-shadow:0 10px 40px #000a}
+  #v52 .h{display:flex;align-items:center;gap:8px;margin-bottom:6px}#v52 .h b{font-size:13px;flex:1}
+  #v52 button{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}#v52 button:hover{background:#1d4468}
+  #v52 select{background:#15304d;color:#dff6ff;border:1px solid #2a557f;border-radius:8px;padding:2px 5px;font-size:12px}
+  #v52 canvas{width:100%;display:block;border-radius:8px;background:#05090f;border:1px solid #17304c;margin-top:6px}
+  #v52 .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}#v52 .k{opacity:.72;font-size:11px}
+  #v52 .box{border:1px solid #17304c;border-radius:8px;padding:6px 8px;margin-top:6px;background:#0a1220}#v52 .big{font-size:15px;font-weight:600}
+  #v52 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#556}`;
+  document.head.appendChild(css);
+  const status=t=>{S.status=t;render()};
+  function panel(){
+    if(S.panel&&document.body.contains(S.panel))return S.panel;
+    const p=document.createElement('div');p.id='v52';
+    p.innerHTML='<div class="h"><b>📡 Sonar vision</b><button data-a="x">✕</button></div>'
+      +'<div class="row" style="margin:0"><button data-a="go">▶ Start</button><button data-a="cal">Calibrate</button><label>Tone <select data-o="freq"><option value="auto">auto</option><option value="18000">18 kHz</option><option value="19000">19 kHz</option><option value="20000">20 kHz</option></select></label></div>'
+      +'<div class="row"><label>Volume <input type="range" data-o="vol" min="5" max="50" step="1" style="width:110px"></label><span class="k" data-r="vl"></span></div>'
+      +'<div class="k" data-r="st" style="margin-top:6px"></div>'
+      +'<canvas data-r="sp" width="300" height="110"></canvas><div class="k">Doppler picture: top = moving toward the laptop, bottom = away. Time runs left to right.</div>'
+      +'<div class="box"><div><span class="dot" data-r="pd"></span><span class="big" data-r="pt">—</span></div><div class="k" data-r="pi"></div></div>'
+      +'<div class="box"><div><b>Breathing:</b> <span class="big" data-r="bp">—</span></div><canvas data-r="bw" width="300" height="46" style="margin-top:4px"></canvas><div class="k">Sit still ~20 s within about 1 m. A rough sound-based estimate, not a medical measurement.</div></div>'
+      +'<div class="box"><div class="row" style="margin:0"><b>Gestures</b><label class="k" style="white-space:nowrap"><input type="checkbox" data-o="gest"> on</label><span class="k">last: <span data-r="lg">—</span></span></div>'
+      +['push','pull','wave','tap'].map(g=>'<div class="row"><span style="width:44px">'+g+'</span><select data-g="'+g+'">'+ACTS.map(a=>'<option value="'+a[0]+'">'+a[1]+'</option>').join('')+'</select></div>').join('')
+      +'<div class="k">push = hand toward the laptop · pull = away · tap = toward then away · wave = back and forth</div></div>';
+    document.body.appendChild(p);S.panel=p;
+    p.querySelectorAll('[data-o]').forEach(el=>{const k=el.dataset.o;
+      if(el.type==='checkbox'){el.checked=!!OPT[k];el.onchange=()=>{OPT[k]=el.checked;saveOpt()}}
+      else if(k==='vol'){el.value=Math.round(OPT.vol*100);el.oninput=()=>{OPT.vol=el.value/100;saveOpt();setVol();render()}}
+      else{el.value=String(OPT[k]);el.onchange=()=>{OPT[k]=el.value==='auto'?'auto':+el.value;saveOpt();if(S.on)start(true)}}});
+    p.querySelectorAll('[data-g]').forEach(el=>{el.value=OPT.act[el.dataset.g]||'none';el.onchange=()=>{OPT.act[el.dataset.g]=el.value;saveOpt()}});
+    p.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.a;if(a==='x'){stop();p.remove();S.panel=null}else if(a==='go')S.on?stop():start();else if(a==='cal')calibrate()});
+    render();return p;
+  }
+  const $r=s=>S.panel&&S.panel.querySelector('[data-r='+s+']');
+  function render(){
+    if(!S.panel)return;const set=(k,t)=>{const e=$r(k);if(e)e.textContent=t};
+    set('st',S.status);set('vl',Math.round(OPT.vol*100)+'%');const g=S.panel.querySelector('[data-a=go]');if(g)g.textContent=S.on?'■ Stop':'▶ Start';
+  }
+  function setVol(){if(S.gain&&S.ctx)S.gain.gain.setTargetAtTime(Math.min(.5,OPT.vol)*(S.cap?0:1),S.ctx.currentTime,.05)}
+  const f0Now=()=>OPT.freq==='auto'?OPT.best:OPT.freq;
+
+  async function start(restart){
+    if(S.busy)return false;S.busy=true;panel();
+    try{
+      if(restart)teardown();else if(S.on)return true;
+      const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw new Error('This browser has no Web Audio.');
+      const ctx=new AC({latencyHint:'interactive'});await ctx.resume().catch(()=>{});
+      if(ctx.sampleRate<40000){ctx.close();throw new Error('Your audio runs at '+ctx.sampleRate+' Hz, which is too low for an inaudible tone (needs 44.1 or 48 kHz). Bluetooth headsets cause this: unplug or disconnect them.')}
+      status('Asking for the microphone…');
+      const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});
+      const f0=f0Now();
+      const osc=ctx.createOscillator();osc.type='sine';osc.frequency.value=f0;const gain=ctx.createGain();gain.gain.value=0;osc.connect(gain);gain.connect(ctx.destination);osc.start();
+      const src=ctx.createMediaStreamSource(stream),sp=ctx.createScriptProcessor(1024,1,1),sink=ctx.createGain();sink.gain.value=0;
+      const dsp=createDSP(ctx.sampleRate,f0);
+      dsp.onGesture=onGesture;dsp.onPresence=onPresence;
+      sp.onaudioprocess=e=>{const x=e.inputBuffer.getChannelData(0);if(S.cap){S.cap.push(new Float32Array(x))}else S.dsp&&S.dsp.feed(x)};
+      src.connect(sp);sp.connect(sink);sink.connect(ctx.destination);
+      Object.assign(S,{on:true,ctx,osc,gain,stream,sp,sink,src,dsp,t0:Date.now(),autoStop:Date.now()+60*60000});
+      setVol();status('Listening on '+(f0/1000)+' kHz. The first 12 seconds are calibration: keep still.');
+      if(!S.raf)S.raf=requestAnimationFrame(frame);
+      return true;
+    }catch(e){
+      teardown();const m=/denied|NotAllowed|Permission/i.test((e.name||'')+(e.message||''))?'Microphone permission was refused.':String(e.message||e);status('Could not start: '+m);try{addMsg('bot','<div class="cap">Sonar could not start: '+esc2(m)+'</div>')}catch(x){}return false;
+    }finally{S.busy=false}
+  }
+  function teardown(){
+    S.on=false;try{S.gain&&S.gain.gain.setValueAtTime(0,S.ctx.currentTime)}catch(e){}
+    try{S.osc&&S.osc.stop()}catch(e){}try{S.sp&&(S.sp.onaudioprocess=null,S.sp.disconnect())}catch(e){}try{S.src&&S.src.disconnect()}catch(e){}
+    try{S.stream&&S.stream.getTracks().forEach(t=>t.stop())}catch(e){}try{S.ctx&&S.ctx.close()}catch(e){}
+    Object.assign(S,{ctx:null,osc:null,gain:null,stream:null,sp:null,sink:null,src:null,dsp:null,cap:null});
+  }
+  function stop(){teardown();status('Off');if(S.raf){cancelAnimationFrame(S.raf);S.raf=0}draw()}
+
+  /* ---- gestures and presence ---- */
+  function scrollTarget(){const c=['#chat','#log','#messages','.chat','main','#app'].map(s=>document.querySelector(s)).filter(Boolean);return c.find(e=>e.scrollHeight>e.clientHeight+20)||null}
+  function doAct(a){
+    try{
+      if(a==='listen'){if(window.V37&&V37.listenNow)V37.listenNow();else toast('Voice listening is not available here.')}
+      else if(a==='scroll-down'||a==='scroll-up'){const d=a==='scroll-down'?1:-1,t=scrollTarget();if(t)t.scrollBy({top:d*t.clientHeight*.7,behavior:'smooth'});else window.scrollBy({top:d*innerHeight*.7,behavior:'smooth'})}
+      else if(a==='stop-speech'){try{speechSynthesis.cancel()}catch(e){}}
+    }catch(e){console.error('PACK 52 action',e)}
+  }
+  function onGesture(name,info){
+    S.lastG={name,t:Date.now()};const e=$r('lg');if(e)e.textContent=name;
+    try{window.dispatchEvent(new CustomEvent('vision-sonar',{detail:{type:'gesture',name}}))}catch(x){}
+    if(OPT.gest){toast('📡 '+name);doAct(OPT.act[name]||'none')}
+  }
+  function onPresence(p,old){try{window.dispatchEvent(new CustomEvent('vision-sonar',{detail:{type:'presence',state:p,was:old}}))}catch(x){}}
+  const PRES={calibrating:['#ffb347','Calibrating… keep still'],empty:['#6b7a90','Nobody detected'],moving:['#7dffb5','Someone is moving'],still:['#5ee7ff','Someone is here, sitting still'],unknown:['#556','—']};
+
+  /* ---- drawing ---- */
+  function draw(){
+    if(!S.panel)return;const d=S.dsp,cv=$r('sp'),c=cv.getContext('2d');c.fillStyle='#05090f';c.fillRect(0,0,cv.width,cv.height);
+    if(!d){return}
+    const rows=d.spec,K=15,cw=cv.width/140,ch=cv.height/(2*K);
+    for(let i=0;i<rows.length;i++){const row=rows[i];for(let k=0;k<2*K;k++){const r=Math.log10(Math.max(row[k],1e-20)/Math.max(d.binFloor?d.binFloor[k]:d.floor,1e-18)),v=Math.max(0,Math.min(1,(r-.5)/2.2));if(v>.02){c.fillStyle='hsl('+(230-v*190)+',90%,'+(18+v*50)+'%)';c.fillRect((140-rows.length+i)*cw,(2*K-1-k)*ch,cw+.5,ch+.5)}}}
+    c.strokeStyle='#27425f';c.beginPath();c.moveTo(0,cv.height/2);c.lineTo(cv.width,cv.height/2);c.stroke();
+    const pr=PRES[d.presence]||PRES.unknown;$r('pd').style.background=pr[0];$r('pt').textContent=pr[1];
+    $r('pi').textContent='motion level '+d.level.toFixed(1)+'× noise · carrier '+(d.carrier>0?db(d.carrier*d.carrier).toFixed(0)+' dB':'none')+(d.carrier<.002&&d.t>3?' · very weak: use Calibrate':'');
+    $r('bp').textContent=d.breath.bpm!=null?'about '+Math.round(d.breath.bpm)+' breaths/min':(d.presence==='moving'?'(you are moving)':'measuring…');
+    const wv=$r('bw'),w=wv.getContext('2d');w.fillStyle='#05090f';w.fillRect(0,0,wv.width,wv.height);const sg=d.breath.sig;
+    if(sg.length>10){let mx=1e-9;sg.forEach(v=>mx=Math.max(mx,Math.abs(v)));w.strokeStyle=d.breath.bpm!=null?'#5ee7ff':'#4a6a8a';w.beginPath();sg.forEach((v,i)=>{const x=i/(sg.length-1)*wv.width,y=wv.height/2-v/mx*(wv.height/2-4);i?w.lineTo(x,y):w.moveTo(x,y)});w.stroke()}
+  }
+  function frame(){
+    S.raf=0;if(!S.panel&&!S.on)return;
+    try{draw();if(S.on&&Date.now()>S.autoStop){stop();status('Stopped automatically after 60 minutes.')}}catch(e){console.error('PACK 52 draw',e)}
+    if(S.on||S.panel)S.raf=requestAnimationFrame(frame);
+  }
+
+  /* ---- calibration: which tone does this speaker+mic pair carry best? ---- */
+  async function calibrate(){
+    if(S.busy)return;if(!S.on&&!(await start()))return;S.busy=true;
+    try{
+      status('Calibrating: playing short test tones. Please stay quiet…');const ctx=S.ctx,fs=ctx.sampleRate,res=[];
+      for(const f of [17500,18500,19500,20500]){
+        if(f>=fs/2-500)continue;
+        S.cap=[];S.gain.gain.setValueAtTime(0,ctx.currentTime);S.osc.frequency.setValueAtTime(f,ctx.currentTime);await sleep(250);
+        S.cap=[];await sleep(450);const q0=S.cap.slice();                  /* silence: noise floor */
+        S.gain.gain.setValueAtTime(Math.min(.5,OPT.vol),ctx.currentTime);S.cap=[];await sleep(350);S.cap=[];await sleep(600);const q1=S.cap.slice();S.cap=null;
+        const cat=a=>{const n=a.reduce((s,x)=>s+x.length,0),o=new Float32Array(n);let p=0;a.forEach(x=>{o.set(x,p);p+=x.length});return o};
+        const on=cat(q1),off=cat(q0);if(on.length<2000||off.length<2000)continue;
+        const sig=goertzel(on,fs,f),noi=Math.max(goertzel(on,fs,f+900),goertzel(on,fs,f-900),goertzel(off,fs,f),1e-16);res.push({f,snr:db(sig)-db(noi),lvl:db(sig)});
+        S.gain.gain.setValueAtTime(0,ctx.currentTime);
+      }
+      S.cap=null;if(!res.length)throw new Error('no measurements (is the microphone muted?)');
+      res.sort((a,b)=>b.snr-a.snr);const best=res[0],ok=best.snr>=20;
+      const lines=res.map(r=>(r.f/1000)+' kHz: '+r.snr.toFixed(0)+' dB above noise').join(' · ');
+      if(ok){OPT.best=best.f;OPT.freq='auto';saveOpt();const sel=S.panel&&S.panel.querySelector('[data-o=freq]');if(sel)sel.value='auto';status('Best tone: '+(best.f/1000)+' kHz ('+best.snr.toFixed(0)+' dB). '+lines);await start(true)}
+      else{status('This speaker+microphone pair cannot carry an inaudible tone well (best: '+best.snr.toFixed(0)+' dB). '+lines+'. Try raising the volume a little, or a different device.');S.gain&&setVol()}
+    }catch(e){S.cap=null;setVol();status('Calibration failed: '+(e.message||e))}finally{S.busy=false}
+  }
+  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+  /* ------------------------------------------------------------------ chat ------------------------------------------------------------------ */
+  function answerPresence(){
+    const d=S.dsp;if(!S.on||!d)return null;
+    if(d.presence==='calibrating'||d.t<12)return 'Sonar is still calibrating (about 12 seconds). Ask again in a moment.';
+    if(d.presence==='moving')return 'Yes, I can hear movement near the laptop right now.';
+    if(d.presence==='still')return 'Yes, someone is there, sitting still'+(d.breath.bpm!=null?' (breathing about '+Math.round(d.breath.bpm)+' times a minute).':'.');
+    return 'I do not detect anyone within about a metre or two. (Sonar only senses movement and breathing close to the device.)';
+  }
+  const _route52=route;
+  route=async function(t){
+    const s=String(t).trim();
+    if(s.length<120){
+      if(/^(?:please\s+)?(?:vision[, ]+)?(?:start|turn on|enable|activate|open)\s+(?:the\s+)?(?:sonar(?: vision)?|echo ?location|ultrasound(?: sensing)?)\b|^sonar(?: vision)?(?: on)?$/i.test(s)){panel();start();botSay('Starting sonar. Your speaker plays a very faint high tone, and the microphone listens to the echo. Keep still for the first 12 seconds.',{silent:true});return true}
+      if(/^(?:please\s+)?(?:stop|turn off|disable|close)\s+(?:the\s+)?(?:sonar|ultrasound)/i.test(s)){stop();botSay('Sonar is off.',{silent:true});return true}
+      if(/^(?:please\s+)?calibrate (?:the )?sonar/i.test(s)){panel();calibrate();return true}
+      if(S.on&&/\b(?:is anyone (?:here|there|in the room|around|near)|am i alone|is someone (?:here|there|in the room)|anyone in the room)\b/i.test(s)){botSay(answerPresence(),{silent:true});return true}
+      if(S.on&&/\b(?:how (?:fast|many|quickly) (?:am i|are we) breathing|my breathing rate|breathing rate|how(?:'s| is) my breathing)\b/i.test(s)){const d=S.dsp;botSay(d&&d.breath.bpm!=null?'About '+Math.round(d.breath.bpm)+' breaths per minute. This is a rough estimate from sound echoes, not a medical reading.':(d&&d.presence==='moving'?'You are moving, so I cannot measure it. Sit still for about 20 seconds and ask again.':'I do not have a steady reading yet. Sit still within about a metre for 20 seconds, then ask again.'),{silent:true});return true}
+    }
+    return _route52(t);
+  };
+  window.V52={version:52,S,OPT,createDSP,goertzel,start,stop,calibrate,panel,answerPresence};
+  console.log('PACK 52 loaded: Sonar Vision');
+})()}catch(e){console.error('PACK 52 failed:',e)}
+/* ================= END PACK 52 ================= */
 </script>
 </body>
 </html>
