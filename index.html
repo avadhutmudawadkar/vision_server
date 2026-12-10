@@ -19119,6 +19119,702 @@ try{(function(){
   console.log('PACK 52 loaded: Sonar Vision');
 })()}catch(e){console.error('PACK 52 failed:',e)}
 /* ================= END PACK 52 ================= */
+/* ================= PACK 54: Pulse — heart rate, breathing and a calm/stress hint from your webcam ================= */
+/* Paste anywhere after your other packs, before the closing script tag.                                                    */
+/* Say "measure my heart rate" (or "start pulse"). Each heartbeat changes the colour of your skin by a tiny amount that      */
+/* the camera can see (remote photoplethysmography, "rPPG"). Vision finds your face, averages the colour of forehead and     */
+/* cheeks, and extracts the pulse with the POS algorithm.                                                                    */
+/* • Everything is computed on this device. No image is saved or sent anywhere. The camera light is on while it runs.        */
+/* • It is a wellness estimate, NOT a medical device. Typical error is a few beats per minute when you sit still in good,    */
+/*   steady light facing the camera. Dim light, strong backlight, moving, glasses glare and very dark or covered skin make it */
+/*   less accurate; when it is unsure it says "measuring…" instead of guessing.                                              */
+/* • "Calm or stressed" is only a hint: your pulse compared with YOUR OWN resting baseline. Set the baseline when relaxed.   */
+try{(function(){
+  if(window.__pack54)return;window.__pack54=1;
+  const esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  const TAU=Math.PI*2,FSR=30;
+
+  /* ------------------------------------------------------------------ signal processing (pure, testable) ------------------------------------------------------------------ */
+  function interp(T,V,t0,t1,fs){ /* resample (T,V) onto a uniform grid */
+    const n=Math.floor((t1-t0)*fs),o=new Float64Array(n);let j=0;
+    for(let i=0;i<n;i++){const t=t0+i/fs;while(j<T.length-2&&T[j+1]<t)j++;const a=T[j],b=T[j+1],u=b>a?Math.min(1,Math.max(0,(t-a)/(b-a))):0;o[i]=V[j]+(V[j+1]-V[j])*u}
+    return o;
+  }
+  function pos(R,G,B,fs){
+    const N=R.length,L=Math.round(1.6*fs),H=new Float64Array(N);if(N<L+2)return H;
+    for(let s=0;s+L<=N;s++){
+      let mr=0,mg=0,mb=0;for(let i=s;i<s+L;i++){mr+=R[i];mg+=G[i];mb+=B[i]}mr/=L;mg/=L;mb/=L;if(mr<1e-6||mg<1e-6||mb<1e-6)continue;
+      const S1=new Float64Array(L),S2=new Float64Array(L);let m1=0,m2=0;
+      for(let i=0;i<L;i++){const r=R[s+i]/mr,g=G[s+i]/mg,b=B[s+i]/mb;S1[i]=g-b;S2[i]=g+b-2*r;m1+=S1[i];m2+=S2[i]}m1/=L;m2/=L;
+      let v1=0,v2=0;for(let i=0;i<L;i++){v1+=(S1[i]-m1)**2;v2+=(S2[i]-m2)**2}const a=v2>1e-18?Math.sqrt(v1/v2):0;
+      let mh=0;const h=new Float64Array(L);for(let i=0;i<L;i++){h[i]=S1[i]+a*S2[i];mh+=h[i]}mh/=L;
+      for(let i=0;i<L;i++)H[s+i]+=h[i]-mh;
+    }
+    return H;
+  }
+  function spectrum(x,fs,f0,f1,pad){
+    const n=x.length,L=pad||4096,df=fs/L,k0=Math.ceil(f0/df),k1=Math.floor(f1/df),P=new Float64Array(k1+1);let mean=0;for(let i=0;i<n;i++)mean+=x[i];mean/=n;
+    const w=new Float64Array(n);for(let i=0;i<n;i++)w[i]=(x[i]-mean)*(.5-.5*Math.cos(TAU*(i+.5)/n));
+    for(let k=k0;k<=k1;k++){let a=0,b=0;const wk=TAU*k/L;for(let i=0;i<n;i++){const c=wk*i;a+=w[i]*Math.cos(c);b-=w[i]*Math.sin(c)}P[k]=a*a+b*b}
+    return {P,df,k0,k1};
+  }
+  /* pulse estimate from a (uniformly sampled) POS signal */
+  function pulseFrom(h,fs){
+    const sp=spectrum(h,fs,.7,3.2),{P,df,k0,k1}=sp;let best=k0,bp=0;for(let k=k0;k<=k1;k++)if(P[k]>bp){bp=P[k];best=k}
+    const f=best*df,w=Math.round(.12/df),w2=Math.round(.14/df);let sig=0,tot=0;
+    for(let k=k0;k<=k1;k++){tot+=P[k];const d1=Math.abs(k-best),d2=Math.abs(k-2*best);if(d1<=w||(2*best<=k1&&d2<=w2))sig+=P[k]}
+    const noise=Math.max(tot-sig,1e-30),snr=sig/noise;
+    /* refine the peak with a parabola */
+    let fr=f;if(best>k0&&best<k1){const a=P[best-1],b=P[best],c=P[best+1],d=a-2*b+c;if(d<0)fr=(best+.5*(a-c)/d)*df}
+    return {bpm:fr*60,snr,power:bp};
+  }
+  function breathFrom(g,fs){
+    const sp=spectrum(g,fs,.1,.5,8192),{P,df,k0,k1}=sp;let best=k0,bp=0,tot=0;for(let k=k0;k<=k1;k++){tot+=P[k];if(P[k]>bp){bp=P[k];best=k}}
+    let pk=0;for(let k=Math.max(k0,best-4);k<=Math.min(k1,best+4);k++)pk+=P[k];
+    return {bpm:best*df*60,snr:pk/Math.max(tot-pk,1e-30)};
+  }
+  /* 2nd-order band-pass (zero-phase: forward + backward) for peak timing */
+  function bandpass(x,fs,lo,hi){
+    const bq=(f,type)=>{const w=TAU*f/fs,c=Math.cos(w),s=Math.sin(w),al=s/(2*.7071),a0=1+al,r=type==='lp'?[(1-c)/2,1-c,(1-c)/2]:[(1+c)/2,-(1+c),(1+c)/2];return {b:r.map(v=>v/a0),a:[-2*c/a0,(1-al)/a0]}};
+    const run=(x,f)=>{const o=new Float64Array(x.length);let x1=0,x2=0,y1=0,y2=0;for(let i=0;i<x.length;i++){const y=f.b[0]*x[i]+f.b[1]*x1+f.b[2]*x2-f.a[0]*y1-f.a[1]*y2;x2=x1;x1=x[i];y2=y1;y1=y;o[i]=y}return o};
+    let y=x;for(const f of [bq(lo,'hp'),bq(hi,'lp')]){y=run(y,f);y=run(y.slice().reverse(),f).reverse()}return y;
+  }
+  function peaks(y,fs){
+    const sd=Math.sqrt(y.reduce((a,v)=>a+v*v,0)/y.length)||1e-9,P=[];
+    for(let i=2;i<y.length-2;i++){if(y[i]>y[i-1]&&y[i]>=y[i+1]&&y[i]>.2*sd){const a=y[i-1],b=y[i],c=y[i+1],d=a-2*b+c,off=d<0?.5*(a-c)/d:0,t=(i+off)/fs;if(!P.length||t-P[P.length-1]>.33)P.push(t);else if(y[i]>y[Math.round(P[P.length-1]*fs)])P[P.length-1]=t}}
+    return P;
+  }
+  function hrv(h,fs,bpm){
+    if(!bpm)return null;const y=bandpass(h,fs,Math.max(.6,bpm/60-.6),Math.min(3.5,bpm/60+.8)),p=peaks(y,fs);if(p.length<8)return null;
+    const ibi=[];for(let i=1;i<p.length;i++)ibi.push((p[i]-p[i-1])*1000);const s=ibi.slice().sort((a,b)=>a-b),med=s[s.length>>1];
+    const ok=ibi.filter(v=>Math.abs(v-med)<.3*med);if(ok.length<6)return null;
+    let sd=0;for(let i=1;i<ok.length;i++)sd+=(ok[i]-ok[i-1])**2;return {rmssd:Math.sqrt(sd/(ok.length-1)),n:ok.length,ibi:med};
+  }
+  /* the stateful analyser: push raw (time, R, G, B, motion, brightness) per video frame */
+  function createPulse(cfg){
+    cfg=Object.assign({win:14,min:9,snr:1.0,every:1},cfg||{});
+    const A={T:[],R:[],G:[],B:[],M:[],cfg,bpm:null,snr:0,raw:null,sig:[],breath:null,hrv:null,hist:[],lastRun:-1e9,quality:0,msg:'Starting…',valid:0,fs:FSR,lastBpmT:0,nFrames:0};
+    A.push=function(t,r,g,b,motion){
+      A.nFrames++;A.T.push(t);A.R.push(r);A.G.push(g);A.B.push(b);A.M.push(motion||0);
+      while(A.T.length&&t-A.T[0]>40){A.T.shift();A.R.shift();A.G.shift();A.B.shift();A.M.shift()}
+      if(t-A.lastRun>=cfg.every&&t-A.T[0]>=cfg.min){A.lastRun=t;run(t)}
+    };
+    function run(now){
+      const t1=now,t0=Math.max(A.T[0],now-cfg.win);
+      const idx=A.T.findIndex(v=>v>=t0),T=A.T.slice(idx);if(T.length<FSR*cfg.min*.6){A.msg='Collecting frames…';return}
+      const gaps=[];for(let i=1;i<T.length;i++)gaps.push(T[i]-T[i-1]);const mg=Math.max(...gaps);
+      const Rr=interp(T,A.R.slice(idx),t0,t1,FSR),Gg=interp(T,A.G.slice(idx),t0,t1,FSR),Bb=interp(T,A.B.slice(idx),t0,t1,FSR);
+      const mot=A.M.slice(idx).reduce((a,v)=>a+v,0)/Math.max(1,T.length),bright=Gg.reduce((a,v)=>a+v,0)/Gg.length;
+      const h=pos(Rr,Gg,Bb,FSR);A.sig=Array.from(h.subarray(Math.round(FSR*1.6)));
+      const est=pulseFrom(h.subarray(Math.round(FSR*1.6)),FSR);A.snr=est.snr;A.raw=est.bpm;
+      let q=Math.min(1,est.snr/4);if(mot>.2)q*=.3;if(bright<40||bright>240)q*=.2;A.quality=q;
+      let msg='';if(bright<40)msg='Too dark: face a window or a lamp.';else if(bright>240)msg='Too bright or glare: avoid direct light on your face.';else if(mot>.2)msg='Hold still for a few seconds.';else if(mg>.4)msg='The camera is dropping frames.';else if(est.snr<cfg.snr)msg='Measuring… stay still and face the light.';else msg='Good signal.';
+      A.msg=msg;
+      if(est.snr>=cfg.snr&&mot<=.2&&bright>=40&&bright<=240&&mg<=.4&&est.bpm>=42&&est.bpm<=180){
+        A.hist.push(est.bpm);if(A.hist.length>6)A.hist.shift();const s=A.hist.slice().sort((a,b)=>a-b);
+        const med=s[s.length>>1],agree=A.hist.filter(v=>Math.abs(v-med)<=5).length;if(agree>=3&&Math.abs(est.bpm-med)<=12){A.bpm=med;A.valid++;A.lastBpmT=now}
+        A.hrv=hrv(h.subarray(Math.round(FSR*1.6)),FSR,A.bpm);
+      }else if(now-A.lastBpmT>8){A.bpm=null;A.hrv=null;A.hist.length=0}
+      /* breathing from the slow wobble of the green channel, needs ~25 s */
+      if(now-A.T[0]>=24){const tt=now-30,j=A.T.findIndex(v=>v>=tt),g=interp(A.T.slice(j),A.G.slice(j),Math.max(tt,A.T[j]),now,FSR),m=g.reduce((a,v)=>a+v,0)/g.length;
+        const norm=g.map(v=>v/m-1),b=breathFrom(norm,FSR);A.breath=b.snr>.45&&mot<=.2?{bpm:b.bpm,snr:b.snr}:null}
+    }
+    return A;
+  }
+
+  /* ------------------------------------------------------------------ face region of interest ------------------------------------------------------------------ */
+  const MP_VER='0.10.14',MP_BASE='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@',FMODEL='https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+  const S={on:false,video:null,stream:null,A:null,fl:null,flState:'idle',face:null,faceT:0,rois:null,mode:'fixed',cv:null,cx:null,ov:null,lastVT:-1,frames:0,det:0,prevC:null,prevT:0,mot:0,lastRGB:null,baseline:null,elevSince:0,lastNudge:0,raf:0,vfc:0};
+  const OPT={nudge:false};
+  try{S.baseline=JSON.parse(store.get('v54base')||'null')}catch(e){}
+  /* rois are rectangles in 0..1 frame coordinates: {x,y,w,h} */
+  function fixedROI(){return [{x:.40,y:.22,w:.20,h:.09},{x:.31,y:.46,w:.10,h:.09},{x:.59,y:.46,w:.10,h:.09}]}
+  function roiFromLandmarks(L,ar){ /* L: normalised landmarks, ar = video width/height */
+    const P=i=>L[i],d=(a,b)=>Math.hypot((a.x-b.x)*ar,(a.y-b.y)),fw=d(P(234),P(454)),fh=d(P(10),P(152));
+    const fx=P(10).x+(P(9).x-P(10).x)*.55,fy=P(10).y+(P(9).y-P(10).y)*.55;
+    const wN=.26*fw/ar,hN=.10*fh,cw=.13*fw/ar,ch=.13*fw;
+    const r=[{x:fx-wN/2,y:fy-hN/2,w:wN,h:hN},{x:P(50).x-cw/2,y:P(50).y-ch/2,w:cw,h:ch},{x:P(280).x-cw/2,y:P(280).y-ch/2,w:cw,h:ch}];
+    return {rois:r,cx:(P(234).x+P(454).x)/2,cy:(P(10).y+P(152).y)/2,fw:fw/ar,ok:fw>.08&&fw<1.2};
+  }
+  /* ------------------------------------------------------------------ face model (optional; falls back to a fixed oval) ------------------------------------------------------------------ */
+  async function loadFace(){
+    if(S.fl||S.flState==='loading')return;S.flState='loading';
+    try{
+      let mod=null;for(const v of [MP_VER,'latest']){try{mod=await import(MP_BASE+v+'/vision_bundle.mjs');var ver=v;break}catch(e){}}
+      if(!mod)throw new Error('no library');
+      const files=await mod.FilesetResolver.forVisionTasks(MP_BASE+ver+'/wasm');let fl=null;
+      for(const dev of ['GPU','CPU']){try{fl=await mod.FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:FMODEL,delegate:dev},runningMode:'VIDEO',numFaces:1,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});break}catch(e){}}
+      if(!fl)throw new Error('no model');
+      S.fl=fl;S.flState='ready';
+      if(S.on){S.mode='face';S.A=createPulse();S.face=null;setMsg('Face found: hold still.')}
+    }catch(e){S.flState='failed';console.warn('Pulse: face model unavailable, using the fixed oval',e)}
+  }
+  function detect(now){
+    if(!S.fl||!S.video)return;
+    try{
+      S.det++;const r=S.fl.detectForVideo(S.video,Math.max(performance.now(),(S._lastTs||0)+1));S._lastTs=performance.now();
+      const L=r&&r.faceLandmarks&&r.faceLandmarks[0];
+      if(!L){if(now-S.faceT>.8)S.face=null;return}
+      const f=roiFromLandmarks(L,(S.video.videoWidth||4)/(S.video.videoHeight||3));if(!f.ok){S.face=null;return}
+      if(S.face){const k=.5;f.rois.forEach((q,i)=>{const o=S.face.rois[i];for(const p of ['x','y','w','h'])q[p]=o[p]+(q[p]-o[p])*k});f.cx=S.face.cx+(f.cx-S.face.cx)*k;f.cy=S.face.cy+(f.cy-S.face.cy)*k}
+      /* motion = how fast the face centre moves, in face-widths per second */
+      if(S.prevC&&now>S.prevT){const v=Math.hypot(f.cx-S.prevC.x,f.cy-S.prevC.y)/Math.max(.05,f.fw)/(now-S.prevT);S.mot=S.mot*.8+Math.min(3,v)*.2}
+      S.prevC={x:f.cx,y:f.cy};S.prevT=now;S.face=f;S.faceT=now;
+    }catch(e){console.warn('Pulse detect',e)}
+  }
+  /* ------------------------------------------------------------------ per-frame colour extraction ------------------------------------------------------------------ */
+  function sample(now){
+    const v=S.video,W=v.videoWidth,H=v.videoHeight;if(!W)return null;
+    if(!S.cv){S.cv=document.createElement('canvas');S.cx=S.cv.getContext('2d',{willReadFrequently:true})}
+    if(S.cv.width!==W||S.cv.height!==H){S.cv.width=W;S.cv.height=H}
+    S.cx.drawImage(v,0,0,W,H);
+    let rois=S.mode==='face'?(S.face&&S.face.rois):fixedROI();S.rois=rois;if(!rois)return null;
+    let r=0,g=0,b=0,n=0;
+    for(const q of rois){
+      const x=Math.max(0,Math.floor(q.x*W)),y=Math.max(0,Math.floor(q.y*H)),w=Math.min(W-x,Math.floor(q.w*W)),h=Math.min(H-y,Math.floor(q.h*H));if(w<2||h<2)continue;
+      const d=S.cx.getImageData(x,y,w,h).data;
+      for(let i=0;i<d.length;i+=4){const R=d[i],G=d[i+1],B=d[i+2];if(R+G+B<60||R>250&&G>250)continue;r+=R;g+=G;b+=B;n++} /* skip black hair/shadow and blown-out pixels */
+    }
+    if(n<40)return null;return [r/n,g/n,b/n];
+  }
+  function onFrame(now,md){
+    S.vfc=0;if(!S.on)return;
+    const t=((md&&(md.captureTime||md.presentationTime))||now)/1000;
+    if(t!==S.lastVT){
+      S.lastVT=t;S.frames++;
+      if(S.mode==='face'&&S.frames%2===0)detect(t);
+      const c=sample(t);
+      if(c){S.lastRGB=c;S.A.push(t,c[0],c[1],c[2],S.mode==='face'?S.mot:0)}
+      else if(S.mode==='face'&&!S.face)setMsg('I can\'t see your face. Look at the camera.');
+      if(S.frames%4===0){draw();ui()}
+      if(S.frames%30===0)nudgeCheck(t);
+    }
+    schedule();
+  }
+  function schedule(){
+    if(!S.on)return;const v=S.video;
+    if(v.requestVideoFrameCallback)S.vfc=v.requestVideoFrameCallback(onFrame);else S.raf=requestAnimationFrame(t=>onFrame(t,null));
+  }
+  /* ------------------------------------------------------------------ interpretation ------------------------------------------------------------------ */
+  function hint(){
+    const A=S.A,b=S.baseline;if(!A||A.bpm==null)return {tone:'',text:''};
+    if(!b)return {tone:'',text:'Tip: press "Set my resting baseline" once you are relaxed, and I can compare later.'};
+    const dp=A.bpm-b.bpm;let t,tone;
+    if(dp<=8){t='About your usual resting level.';tone='ok'}else if(dp<=18){t='A bit above your resting level ('+Math.round(dp)+' bpm).';tone='mid'}else{t='Well above your resting level ('+Math.round(dp)+' bpm). Exercise, caffeine, heat or stress can all do this.';tone='hi'}
+    return {tone,text:t,dp};
+  }
+  function setBaseline(){
+    const A=S.A;if(!A||A.bpm==null||A.valid<5){toast('Wait for a steady reading first.');return false}
+    S.baseline={bpm:Math.round(A.bpm*10)/10,rmssd:null,t:Date.now()};store.set('v54base',JSON.stringify(S.baseline));toast('Resting baseline saved: '+Math.round(A.bpm)+' bpm');ui();return true;
+  }
+  function nudgeCheck(t){
+    if(!OPT.nudge||!S.A||S.A.bpm==null||!S.baseline){S.elevSince=0;return}
+    if(S.A.bpm-S.baseline.bpm>15){if(!S.elevSince)S.elevSince=t;if(t-S.elevSince>180&&Date.now()-S.lastNudge>30*60e3){S.lastNudge=Date.now();S.elevSince=0;toast('Your pulse has been above your usual for a few minutes. Maybe a short break and some water?')}}else S.elevSince=0;
+  }
+  function answer(){
+    const A=S.A;if(!S.on)return 'Say "measure my heart rate" and I will start. Sit still, face a light, and give me about 15 seconds.';
+    if(!A||A.bpm==null)return 'Still measuring. '+(A?A.msg:'')+' It usually takes about 10 to 20 seconds of stillness.';
+    let s='About '+Math.round(A.bpm)+' beats per minute.';if(A.breath)s+=' Breathing about '+Math.round(A.breath.bpm)+' a minute.';
+    const h=hint();if(h.text&&S.baseline)s+=' '+h.text;return s+' (A wellness estimate from your camera, not a medical reading.)';
+  }
+  /* ------------------------------------------------------------------ UI ------------------------------------------------------------------ */
+  const css=document.createElement('style');css.textContent=`
+  #v54{position:fixed;left:12px;bottom:12px;width:300px;z-index:9996;background:linear-gradient(160deg,#1a0d16,#241022);color:#ffe9f1;border:1px solid #5a2a46;border-radius:14px;padding:10px;font:12px/1.45 system-ui,sans-serif;box-shadow:0 10px 40px #000a}
+  #v54 .h{display:flex;align-items:center;gap:8px;margin-bottom:6px}#v54 .h b{font-size:13px;flex:1}
+  #v54 button{background:#4a1f39;color:#ffe9f1;border:1px solid #84406a;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}#v54 button:hover{background:#63284c}
+  #v54 .pv{position:relative;transform:scaleX(-1);border-radius:8px;overflow:hidden;background:#000;aspect-ratio:4/3}#v54 .pv video,#v54 .pv canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  #v54 .wave{width:100%;height:46px;display:block;border-radius:8px;background:#12080f;border:1px solid #3e1b30;margin-top:6px}
+  #v54 .r54{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}#v54 .k{opacity:.7;font-size:11px}
+  #v54 .bpm{font-size:34px;font-weight:700;line-height:1;color:#ff6b9d}#v54 .bpm small{font-size:12px;font-weight:400;opacity:.7;margin-left:4px}
+  #v54 .bar{height:6px;border-radius:3px;background:#3a1a2e;overflow:hidden;flex:1;min-width:60px}#v54 .bar i{display:block;height:100%;width:0;background:#ff6b9d;transition:width .4s}
+  #v54 .tone-ok{color:#8ff0b8}#v54 .tone-mid{color:#ffd37a}#v54 .tone-hi{color:#ff9a8a}
+  #v54 .fine{opacity:.6;font-size:10.5px;margin-top:6px}`;document.head.appendChild(css);
+  function panel(){
+    let p=$('#v54');if(p){p.style.display='block';return p}
+    p=document.createElement('div');p.id='v54';
+    p.innerHTML='<div class="h"><b>&#128147; Pulse</b><button data-a="stop">Stop</button><button data-a="close">&times;</button></div>'+
+      '<div class="pv"><video playsinline muted></video><canvas></canvas></div><canvas class="wave" width="300" height="46"></canvas>'+
+      '<div class="r54"><div class="bpm"><span id="v54bpm">--</span><small>bpm</small></div><div style="flex:1"><div class="bar"><i id="v54q"></i></div><div class="k" id="v54m">Starting…</div></div></div>'+
+      '<div class="r54"><span class="k" id="v54x"></span></div><div class="r54"><span id="v54h"></span></div>'+
+      '<div class="r54"><button data-a="base">Set my resting baseline</button><label class="k"><input type="checkbox" data-a="nudge"> gentle break reminder</label></div>'+
+      '<div class="fine">Wellness estimate, not a medical device. The camera light is on while this runs. Everything is computed on this device; no image is saved or sent.</div>';
+    document.body.appendChild(p);S.video=p.querySelector('video');S.ov=p.querySelector('.pv canvas');
+    p.addEventListener('click',e=>{const a=e.target.getAttribute&&e.target.getAttribute('data-a');if(!a)return;
+      if(a==='stop')S.on?stop():start();else if(a==='close'){stop();p.style.display='none'}else if(a==='base')setBaseline();else if(a==='nudge')OPT.nudge=e.target.checked});
+    return p;
+  }
+  function setMsg(m){const e=$('#v54m');if(e)e.textContent=m}
+  function ui(){
+    const A=S.A;if(!A)return;
+    const b=$('#v54bpm');if(b)b.textContent=A.bpm!=null?Math.round(A.bpm):'--';
+    const q=$('#v54q');if(q)q.style.width=Math.round(100*(A.bpm!=null?Math.max(A.quality,.15):A.quality))+'%';
+    setMsg(A.msg||'');
+    const x=[];if(A.breath)x.push('Breathing ~'+Math.round(A.breath.bpm)+'/min');if(S.mode==='fixed')x.push('Fit your face to the oval');
+    const e=$('#v54x');if(e)e.textContent=x.join('  ·  ');
+    const h=hint(),he=$('#v54h');if(he){he.className='tone-'+h.tone;he.textContent=h.text}
+  }
+  function draw(){
+    const p=$('#v54');if(!p||!S.A)return;
+    const ov=S.ov;if(ov){const w=ov.width=ov.clientWidth||300,h=ov.height=ov.clientHeight||225,c=ov.getContext('2d');c.clearRect(0,0,w,h);
+      if(S.mode==='fixed'){c.strokeStyle='#ffffff88';c.lineWidth=2;c.beginPath();c.ellipse(w/2,h*.5,w*.2,h*.38,0,0,TAU);c.stroke()}
+      c.strokeStyle='#ff6b9d';c.lineWidth=2;for(const q of (S.rois||[]))c.strokeRect(q.x*w,q.y*h,q.w*w,q.h*h)}
+    const wv=p.querySelector('.wave'),c=wv.getContext('2d'),w=wv.width,h=wv.height;c.clearRect(0,0,w,h);
+    const s=S.A.sig.slice(-240);if(s.length<10)return;let m=0;for(const v of s)m=Math.max(m,Math.abs(v));m=m||1;
+    c.strokeStyle='#ff6b9d';c.lineWidth=1.6;c.beginPath();s.forEach((v,i)=>{const x=i/(s.length-1)*w,y=h/2-v/m*(h/2-4);i?c.lineTo(x,y):c.moveTo(x,y)});c.stroke();
+  }
+  /* ------------------------------------------------------------------ start / stop ------------------------------------------------------------------ */
+  async function start(){
+    if(S.on)return true;const p=panel();
+    try{
+      if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('This browser has no camera access.');
+      S.stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:320},height:{ideal:240},frameRate:{ideal:30},facingMode:'user'},audio:false});
+    }catch(e){setMsg('Camera blocked: '+(e&&e.message||e));botSay('I could not open the camera ('+(e&&e.message||e)+'). Allow camera access for this page and try again.',{silent:true});return false}
+    S.video=p.querySelector('video');S.video.srcObject=S.stream;try{await S.video.play()}catch(e){}
+    S.on=true;S.A=createPulse();S.frames=0;S.lastVT=-1;S.mot=0;S.prevC=null;S.face=null;S.elevSince=0;S.mode=S.fl?'face':'fixed';
+    p.querySelector('[data-a=stop]').textContent='Stop';setMsg(S.mode==='face'?'Hold still and look at the camera.':'Fit your face to the oval and hold still.');
+    schedule();if(!S.fl)loadFace();return true;
+  }
+  function stop(){
+    S.on=false;try{if(S.vfc&&S.video.cancelVideoFrameCallback)S.video.cancelVideoFrameCallback(S.vfc);cancelAnimationFrame(S.raf)}catch(e){}
+    if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}
+    if(S.video)S.video.srcObject=null;const p=$('#v54');if(p){const b=p.querySelector('[data-a=stop]');if(b)b.textContent='Start'}setMsg('Stopped. The camera is off.');
+  }
+  window.addEventListener('pagehide',()=>{if(S.on)stop()});
+  /* ------------------------------------------------------------------ chat routes ------------------------------------------------------------------ */
+  if(typeof route==='function'){
+    const _route54=route;
+    route=async function(t){
+      const s=String(t).trim();
+      if(s.length<120){
+        if(/^(?:please\s+)?(?:vision[, ]+)?(?:(?:measure|check|take|read|show|get)\s+(?:me\s+)?(?:my\s+)?(?:heart ?rate|pulse|heartbeat|vitals)|(?:start|open|run)\s+(?:the\s+)?pulse(?: check)?)\b|^pulse$/i.test(s)){await start();if(S.on)botSay('Measuring. Face a light, sit still and look at the camera. I will have a number in about 15 seconds. This is a wellness estimate, not a medical reading, and nothing is saved or sent.',{silent:true});return true}
+        if(/^(?:please\s+)?(?:stop|close|end)\s+(?:the\s+)?(?:pulse|heart ?rate)(?: check| measurement)?$/i.test(s)){stop();botSay('Pulse is off and the camera is released.',{silent:true});return true}
+        if(/\b(?:what(?:'s| is)|how(?:'s| is)|tell me)\s+(?:my\s+)?(?:heart ?rate|pulse|heartbeat)\b/i.test(s)){if(!S.on){await start();botSay('Starting a measurement. '+'Sit still facing a light; ask me again in about 15 seconds.',{silent:true})}else botSay(answer(),{silent:true});return true}
+        if(S.on&&/^(?:set|save|use)\s+(?:this as\s+)?my\s+(?:resting\s+)?(?:baseline|resting (?:heart ?rate|pulse))/i.test(s)){setBaseline();return true}
+        if(S.on&&/\b(?:am i|are we)\s+(?:stressed|calm|relaxed)\b|\bhow stressed am i\b/i.test(s)){const h=hint();botSay(S.A&&S.A.bpm!=null?(S.baseline?h.text:'I need your resting baseline to compare against. Relax for a minute, then say "set my resting baseline".')+' Remember, this is only a hint from your pulse.':'Still measuring. Stay still a bit longer.',{silent:true});return true}
+      }
+      return _route54(t);
+    };
+  }
+  window.V54={version:54,S,OPT,createPulse,pos,pulseFrom,breathFrom,hrv,bandpass,peaks,spectrum,interp,start,stop,panel,answer,hint,setBaseline,roiFromLandmarks,fixedROI,loadFace};
+  console.log('PACK 54 loaded: Pulse');
+})()}catch(e){console.error('PACK 54 failed:',e)}
+/* ================= END PACK 54 ================= */
+/* ================= PACK 55: Screen Scanner — your screen is the light, your webcam is the sensor, VISION builds a 3D relief ================= */
+/* Paste anywhere after your other packs, before the closing script tag. Say "3D scan" or "scan this in 3D with the screen".   */
+/* How: the screen flashes a bright strip at its left, right, top and bottom edges (and once all-black as the reference).      */
+/* The webcam records how the object's shading changes with the light direction ("photometric stereo"). From that VISION      */
+/* solves the surface direction at every pixel and integrates it into a height map you can rotate, view as normals/depth,     */
+/* and save as an .obj file (with vertex colours) or a normal-map PNG.                                                         */
+/* • It builds a RELIEF of the side facing the camera (a face, a hand, a coin, a statue, a leaf) NOT a full 360° model.      */
+/* • Best results: dark room, screen brightness at maximum, object matte, 20–40 cm from the screen, held perfectly still.    */
+/*   Shiny, transparent or very dark objects fool it. Depth is relative (shape is right, absolute size is not measured).      */
+/* • Nothing is saved or sent. The camera light is on only while scanning. Press Esc to abort a scan.                         */
+try{(function(){
+  if(window.__pack55)return;window.__pack55=1;
+  const WD=160,HT=120;
+  /* ------------------------------------------------------------------ pure maths (testable) ------------------------------------------------------------------ */
+  /* light directions in IMAGE coordinates (x right, y down, z toward the camera/screen). image-x right = screen-left. */
+  function lightDirs(cfg){
+    cfg=Object.assign({screenCm:30,aspect:16/10,distCm:30,strip:.4},cfg||{});
+    const W=cfg.screenCm,H=W/cfg.aspect,d=cfg.distCm,s=cfg.strip;
+    const cx=(.5-s/2)*W,  /* centroid of a side strip, cm from the centre */
+          ty=(s/2)*H,by=(1-s/2)*H;   /* centroid of top / bottom strip, cm below the camera (camera sits at the top edge) */
+    const v=(x,y)=>{const l=Math.hypot(x,y,d);return [x/l,y/l,d/l]};
+    const yc=H*.5; /* the object is assumed centred on the camera axis, so y is measured from the camera line */
+    return {L:v(cx,yc),R:v(-cx,yc),T:v(0,ty),B:v(0,by)};   /* screen-LEFT strip lights the object from image-right (+x) */
+  }
+  function inv3(m){const [a,b,c,d,e,f,g,h,i]=m,A=e*i-f*h,B=-(d*i-f*g),C=d*h-e*g,det=a*A+b*B+c*C;if(Math.abs(det)<1e-12)return null;return [A/det,-(b*i-c*h)/det,(b*f-c*e)/det,B/det,(a*i-c*g)/det,-(a*f-c*d)/det,C/det,-(a*h-b*g)/det,(a*e-b*d)/det]}
+  function pctl(a,p){const b=Float32Array.from(a).sort();return b[Math.min(b.length-1,Math.floor(p*b.length))]}
+  function blur(a,W,H){const o=new Float32Array(a.length);for(let y=0;y<H;y++)for(let x=0;x<W;x++){let s=0,n=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx>=0&&xx<W&&yy>=0&&yy<H){s+=a[yy*W+xx];n++}}o[y*W+x]=s/n}return o}
+  /* mask = the lit object: bright when the whole screen is on, vs. the dark reference; keep the largest blob and fill holes */
+  function makeMask(white,amb,W,H){
+    const N=W*H,D=new Float32Array(N);for(let i=0;i<N;i++)D[i]=Math.max(0,white[i]-amb[i]);const Db=blur(D,W,H),hi=pctl(Db,.92);if(hi<3)return null;
+    let m=new Uint8Array(N);const th=Math.max(hi*.33,2);for(let i=0;i<N;i++)m[i]=Db[i]>th?1:0;
+    /* open */
+    const er=a=>{const o=new Uint8Array(N);for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){let k=1;for(let dy=-1;dy<=1&&k;dy++)for(let dx=-1;dx<=1;dx++)if(!a[(y+dy)*W+x+dx]){k=0;break}o[y*W+x]=k}return o};
+    const di=a=>{const o=new Uint8Array(N);for(let y=0;y<H;y++)for(let x=0;x<W;x++){let k=0;for(let dy=-1;dy<=1&&!k;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx>=0&&xx<W&&yy>=0&&yy<H&&a[yy*W+xx]){k=1;break}}o[y*W+x]=k}return o};
+    m=di(er(m));
+    /* largest component */
+    const lab=new Int32Array(N);let best=0,bestN=0,id=0;const st=[];
+    for(let i=0;i<N;i++){if(!m[i]||lab[i])continue;id++;let n=0;st.push(i);lab[i]=id;while(st.length){const p=st.pop();n++;const x=p%W,y=(p/W)|0;for(const q of [x>0?p-1:-1,x<W-1?p+1:-1,y>0?p-W:-1,y<H-1?p+W:-1])if(q>=0&&m[q]&&!lab[q]){lab[q]=id;st.push(q)}}if(n>bestN){bestN=n;best=id}}
+    if(bestN<N*.03)return null;const o=new Uint8Array(N);for(let i=0;i<N;i++)o[i]=lab[i]===best?1:0;
+    /* fill holes: flood the outside from the border */
+    const out=new Uint8Array(N);for(let i=0;i<N;i++){const x=i%W,y=(i/W)|0;if((x===0||y===0||x===W-1||y===H-1)&&!o[i]&&!out[i]){out[i]=1;st.push(i)}}
+    while(st.length){const p=st.pop(),x=p%W,y=(p/W)|0;for(const q of [x>0?p-1:-1,x<W-1?p+1:-1,y>0?p-W:-1,y<H-1?p+W:-1])if(q>=0&&!o[q]&&!out[q]){out[q]=1;st.push(q)}}
+    for(let i=0;i<N;i++)o[i]=out[i]?0:1;return o;
+  }
+  /* least-squares surface vectors: D_i = max(0, I_i - ambient) = rho * (n . l_i) */
+  function solveNormals(fr,lights,W,H,mask){
+    const Ls=[lights.L,lights.R,lights.T,lights.B],M=new Array(9).fill(0);
+    for(const l of Ls)for(let a=0;a<3;a++)for(let b=0;b<3;b++)M[a*3+b]+=l[a]*l[b];
+    const Mi=inv3(M);if(!Mi)return null;
+    const P=[[0,0,0,0],[0,0,0,0],[0,0,0,0]];for(let a=0;a<3;a++)for(let j=0;j<4;j++)P[a][j]=Mi[a*3]*Ls[j][0]+Mi[a*3+1]*Ls[j][1]+Mi[a*3+2]*Ls[j][2];
+    const N=W*H,nx=new Float32Array(N),ny=new Float32Array(N),nz=new Float32Array(N),rho=new Float32Array(N);
+    const src=[fr.L,fr.R,fr.T,fr.B].map(a=>blur(a,W,H)),amb=blur(fr.amb,W,H);
+    for(let i=0;i<N;i++){
+      if(mask&&!mask[i]){nz[i]=1;continue}
+      const D=[0,0,0,0];for(let j=0;j<4;j++)D[j]=Math.max(0,src[j][i]-amb[i]);
+      let gx=0,gy=0,gz=0;for(let j=0;j<4;j++){gx+=P[0][j]*D[j];gy+=P[1][j]*D[j];gz+=P[2][j]*D[j]}
+      let r=Math.hypot(gx,gy,gz);if(r<1e-6){nz[i]=1;continue}
+      let x=gx/r,y=gy/r,z=gz/r;if(z<.25){z=.25;const k=Math.hypot(x,y,z);x/=k;y/=k;z/=k}
+      nx[i]=x;ny[i]=y;nz[i]=z;rho[i]=r;
+    }
+    return {nx:blur(nx,W,H),ny:blur(ny,W,H),nz:blur(nz,W,H),rho};
+  }
+  /* integrate the normals into a height field with a Poisson solve (Gauss-Seidel with over-relaxation) */
+  function integrate(nx,ny,nz,mask,W,H,iters){
+    const N=W*H,p=new Float32Array(N),q=new Float32Array(N),h=new Float32Array(N);
+    for(let i=0;i<N;i++)if(mask[i]){const z=Math.max(.25,nz[i]);p[i]=-nx[i]/z;q[i]=-ny[i]/z}
+    const idx=[];for(let i=0;i<N;i++)if(mask[i])idx.push(i);const w=1.85;
+    /* least squares on neighbour differences: h_j - h_i = average slope along the edge; edges only between object pixels */
+    for(let it=0;it<(iters||700);it++){
+      for(const i of idx){const x=i%W,y=(i/W)|0;let s=0,k=0;
+        if(x>0&&mask[i-1]){s+=h[i-1]+(p[i]+p[i-1])/2;k++}
+        if(x<W-1&&mask[i+1]){s+=h[i+1]-(p[i]+p[i+1])/2;k++}
+        if(y>0&&mask[i-W]){s+=h[i-W]+(q[i]+q[i-W])/2;k++}
+        if(y<H-1&&mask[i+W]){s+=h[i+W]-(q[i]+q[i+W])/2;k++}
+        if(!k)continue;h[i]+=w*(s/k-h[i])}
+    }
+    let m=0;for(const i of idx)m+=h[i];m/=Math.max(1,idx.length);let lo=1e9;for(const i of idx){h[i]-=m;if(h[i]<lo)lo=h[i]}
+    return h;
+  }
+  function toOBJ(sc,depth){
+    const {W,H,h,mask,nx,ny,nz,col}=sc;const id=new Int32Array(W*H).fill(-1);const V=[],F=[];let n=0;
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=y*W+x;if(!mask[i])continue;id[i]=n++;V.push('v '+((x/W-.5)).toFixed(4)+' '+(-(y/W-.5*H/W)).toFixed(4)+' '+(h[i]/W*depth).toFixed(4)+' '+col[i*3].toFixed(3)+' '+col[i*3+1].toFixed(3)+' '+col[i*3+2].toFixed(3))}
+    for(let y=0;y<H-1;y++)for(let x=0;x<W-1;x++){const a=id[y*W+x],b=id[y*W+x+1],c=id[(y+1)*W+x],d=id[(y+1)*W+x+1];if(a<0||b<0||c<0||d<0)continue;F.push('f '+(a+1)+' '+(c+1)+' '+(b+1));F.push('f '+(b+1)+' '+(c+1)+' '+(d+1))}
+    return '# VISION screen scan (relative depth)\n'+V.join('\n')+'\n'+F.join('\n')+'\n';
+  }
+  /* turn a set of captured luma frames into a scan */
+  function process(fr,cfg,W,H){
+    W=W||WD;H=H||HT;const lights=lightDirs(cfg);
+    const amb=new Float32Array(W*H);for(let i=0;i<amb.length;i++)amb[i]=((fr.amb[i]+(fr.amb2?fr.amb2[i]:fr.amb[i]))/2);
+    const mask=makeMask(fr.W,amb,W,H);if(!mask)return {error:'I could not find the object. Hold it closer to the screen (20 to 40 cm), centred in the camera, in a darker room, with screen brightness at maximum.'};
+    let cnt=0;for(const v of mask)cnt+=v;
+    const nm=solveNormals(Object.assign({},fr,{amb}),lights,W,H,mask);if(!nm)return {error:'Light geometry is degenerate.'};
+    const h=integrate(nm.nx,nm.ny,nm.nz,mask,W,H,700);
+    const col=new Float32Array(W*H*3);const rgb=fr.rgbW;let top=1;if(rgb){const l=[];for(let i=0;i<W*H;i++)if(mask[i])l.push(rgb[i*3+1]);top=Math.max(1,pctl(l,.95))}
+    for(let i=0;i<W*H;i++){if(rgb){for(let c=0;c<3;c++)col[i*3+c]=Math.min(1,rgb[i*3+c]/top)}else col[i*3]=col[i*3+1]=col[i*3+2]=.8}
+    let lo=1e9,hi=-1e9;for(let i=0;i<W*H;i++)if(mask[i]){lo=Math.min(lo,h[i]);hi=Math.max(hi,h[i])}
+    return {W,H,mask,nx:nm.nx,ny:nm.ny,nz:nm.nz,rho:nm.rho,h,col,relief:(hi-lo)/W,area:cnt/(W*H),lights};
+  }
+
+  /* ------------------------------------------------------------------ state + UI ------------------------------------------------------------------ */
+  const S={busy:false,abort:false,stream:null,video:null,cv:null,cx:null,scan:null,sim:null,opt:{screenCm:30,distCm:30},view:{yaw:.0,pitch:0,zoom:1,mode:0,depth:1},gl:null,warn:''};
+  try{const o=JSON.parse(store.get('v55opt')||'null');if(o)Object.assign(S.opt,o)}catch(e){}
+  const css=document.createElement('style');css.textContent=`
+  #v55{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(94vw,560px);max-height:92vh;overflow:auto;z-index:9998;background:linear-gradient(160deg,#0b1424,#14102a);color:#e6eeff;border:1px solid #2c4170;border-radius:16px;padding:12px;font:13px/1.5 system-ui,sans-serif;box-shadow:0 16px 60px #000c}
+  #v55 .h{display:flex;align-items:center;gap:8px;margin-bottom:8px}#v55 .h b{font-size:14px;flex:1}
+  #v55 button{background:#1d2f58;color:#e6eeff;border:1px solid #3b5ba0;border-radius:999px;padding:5px 12px;font-size:12px;cursor:pointer}#v55 button:hover{background:#27407a}#v55 button.on{background:#3b5ba0}#v55 button.go{background:#4a45d6;border-color:#8a85ff;font-weight:600}
+  #v55 .r55{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}#v55 .k{opacity:.72;font-size:11.5px}#v55 input[type=number]{width:64px;background:#101a33;color:#e6eeff;border:1px solid #3b5ba0;border-radius:8px;padding:3px 6px}
+  #v55 canvas.gl{width:100%;aspect-ratio:4/3;display:block;border-radius:10px;background:#05080f;border:1px solid #22345c;touch-action:none;cursor:grab}
+  #v55 .msg{margin-top:8px;padding:8px 10px;border-radius:10px;background:#0e1830;border:1px solid #22345c}#v55 .warn{color:#ffd37a}
+  #v55ov{position:fixed;inset:0;background:#000;z-index:2147483647;cursor:none}#v55ov i{position:absolute;background:#fff;display:none}`;document.head.appendChild(css);
+  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  function panel(){
+    let p=$('#v55');if(p){p.style.display='block';return p}
+    p=document.createElement('div');p.id='v55';
+    p.innerHTML='<div class="h"><b>&#128269; Screen Scanner</b><button data-a="close">&times;</button></div><div id="v55b"></div>';document.body.appendChild(p);
+    p.addEventListener('click',e=>{const a=e.target.getAttribute&&e.target.getAttribute('data-a');if(!a)return;
+      if(a==='close'){p.style.display='none';return}if(a==='scan')scan();else if(a==='again'){S.scan=null;home()}
+      else if(a==='obj')saveOBJ();else if(a==='png')savePNG();else if(a.startsWith('m')){S.view.mode=+a[1];viewerButtons();render()}});
+    p.addEventListener('input',e=>{const a=e.target.getAttribute&&e.target.getAttribute('data-a');if(a==='depth'){S.view.depth=+e.target.value;render()}else if(a==='sc'||a==='ds'){const v=+e.target.value;if(v>5&&v<500){S[a==='sc'?'opt':'opt'][a==='sc'?'screenCm':'distCm']=v;try{store.set('v55opt',JSON.stringify(S.opt))}catch(x){}}}});
+    return p;
+  }
+  function body(h){panel();$('#v55b').innerHTML=h}
+  function home(msg){
+    body('<div class="msg">Your screen flashes bright strips from four sides while the webcam watches the shading on your object, then VISION rebuilds its <b>3D relief</b>. Best in a <b>dark room</b> with the screen at <b>full brightness</b>. Hold a matte object (a face, a hand, a coin, a statue) about <b>30 cm</b> from the screen, centred in front of the camera, and <b>keep perfectly still</b> for about 8 seconds. Press Esc to abort.</div>'+
+      '<div class="r55"><span class="k">Screen width</span><input type="number" data-a="sc" value="'+S.opt.screenCm+'"><span class="k">cm &nbsp; Object distance</span><input type="number" data-a="ds" value="'+S.opt.distCm+'"><span class="k">cm</span></div>'+
+      '<div class="r55"><button class="go" data-a="scan">Start scan (3 s countdown)</button></div>'+(msg?'<div class="msg warn">'+esc(msg)+'</div>':'')+
+      '<div class="k" style="margin-top:8px">It makes a relief of the side facing the camera, not a full 360&deg; model. Depth is relative. Nothing is saved or sent; the camera is on only while scanning.</div>');
+  }
+  /* ------------------------------------------------------------------ capture ------------------------------------------------------------------ */
+  function grab(){
+    const v=S.video;if(!S.cv){S.cv=document.createElement('canvas');S.cv.width=WD;S.cv.height=HT;S.cx=S.cv.getContext('2d',{willReadFrequently:true})}
+    S.cx.imageSmoothingQuality='high';S.cx.drawImage(v,0,0,WD,HT);return S.cx.getImageData(0,0,WD,HT).data;
+  }
+  function showPattern(name){
+    let o=$('#v55ov');if(!o){o=document.createElement('div');o.id='v55ov';o.innerHTML='<i></i>';document.body.appendChild(o)}
+    const i=o.firstChild,st=i.style;st.display='block';const s=Math.round(.4*100)+'%';
+    st.left=st.top=st.right=st.bottom=st.width=st.height='';
+    if(name==='L'){st.left='0';st.top='0';st.width=s;st.height='100%'}
+    else if(name==='R'){st.right='0';st.top='0';st.width=s;st.height='100%'}
+    else if(name==='T'){st.left='0';st.top='0';st.width='100%';st.height=s}
+    else if(name==='B'){st.left='0';st.bottom='0';st.width='100%';st.height=s}
+    else if(name==='W'){st.left='0';st.top='0';st.width='100%';st.height='100%'}
+    else st.display='none';
+  }
+  async function capturePattern(name){
+    if(S.sim){return S.sim(name)}
+    showPattern(name==='amb2'?'amb':name);await sleep(520);
+    const acc=new Float32Array(WD*HT*3);let n=0;const t0=performance.now();
+    while(performance.now()-t0<480){if(S.abort)throw new Error('aborted');const d=grab();for(let i=0,j=0;i<d.length;i+=4,j+=3){acc[j]+=d[i];acc[j+1]+=d[i+1];acc[j+2]+=d[i+2]}n++;await sleep(30)}
+    for(let i=0;i<acc.length;i++)acc[i]/=n;return acc; /* averaged RGB */
+  }
+  function toLuma(rgb){if(rgb.length===WD*HT)return rgb;const o=new Float32Array(WD*HT);for(let i=0;i<o.length;i++)o[i]=.299*rgb[i*3]+.587*rgb[i*3+1]+.114*rgb[i*3+2];return o}
+  async function scan(){
+    if(S.busy)return;S.busy=true;S.abort=false;S.warn='';
+    const esc_=e=>{if(e.key==='Escape')S.abort=true};document.addEventListener('keydown',esc_);
+    try{
+      if(!S.sim){
+        if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('This browser has no camera access.');
+        body('<div class="msg">Opening the camera…</div>');
+        S.stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},frameRate:{ideal:30},facingMode:'user'},audio:false});
+        S.video=document.createElement('video');S.video.muted=true;S.video.playsInline=true;S.video.srcObject=S.stream;await S.video.play();
+        try{const tr=S.stream.getVideoTracks()[0],c=tr.getCapabilities&&tr.getCapabilities(),adv={};if(c&&c.exposureMode&&c.exposureMode.includes('manual')){}/* exposure is left on auto: manual modes differ per camera */}catch(e){}
+      }
+      for(let k=3;k>0;k--){body('<div class="msg" style="font-size:22px;text-align:center">Hold still… <b>'+k+'</b><div class="k">Face the camera, 30 cm from the screen. The screen will flash, then go dark.</div></div>');await sleep(S.sim?0:1000);if(S.abort)throw new Error('aborted')}
+      panel().style.display='none';
+      const fr={},order=['amb','L','R','T','B','W','amb2'],raw={};
+      if(!S.sim){showPattern('amb');await sleep(900)} /* let the camera's exposure settle on the dark screen */
+      for(const nme of order)raw[nme]=await capturePattern(nme);
+      const o=$('#v55ov');if(o)o.remove();
+      for(const k of ['amb','L','R','T','B','W','amb2'])fr[k]=toLuma(raw[k]);if(raw.W.length===WD*HT*3)fr.rgbW=raw.W;else if(raw.rgbW)fr.rgbW=raw.rgbW;
+      panel().style.display='block';body('<div class="msg">Solving the surface… (a few seconds)</div>');await sleep(30);
+      /* checks */
+      const mean=a=>{let s=0;for(const v of a)s+=v;return s/a.length},mA=mean(fr.amb),mB=mean(fr.amb2),mW=mean(fr.W);
+      if(Math.abs(mA-mB)>Math.max(2,.15*(mW-mA)))S.warn='The scene changed during the scan (movement or the camera\'s auto exposure), so the result may be rough. ';
+      const res=process(fr,S.opt,WD,HT);
+      if(res.error){home(res.error);return}
+      if(res.relief<.02)S.warn+='Very little relief was found. Use a more three-dimensional object and a darker room. ';
+      S.scan=res;S.view.yaw=0;S.view.pitch=0;S.view.zoom=1;showViewer();
+    }catch(e){const o=$('#v55ov');if(o)o.remove();panel().style.display='block';home(e&&e.message==='aborted'?'Scan aborted.':'Scan failed: '+(e&&e.message||e))}
+    finally{document.removeEventListener('keydown',esc_);const o=$('#v55ov');if(o)o.remove();if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}S.busy=false}
+  }
+  /* ------------------------------------------------------------------ 3D viewer (own WebGL1) ------------------------------------------------------------------ */
+  const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s}return o};
+  const persp=(f,a,n,fa)=>{const t=1/Math.tan(f/2);return Float32Array.of(t/a,0,0,0,0,t,0,0,0,0,(fa+n)/(n-fa),-1,0,0,2*fa*n/(n-fa),0)};
+  const trans=(x,y,z)=>Float32Array.of(1,0,0,0,0,1,0,0,0,0,1,0,x,y,z,1);
+  const rotY=a=>{const c=Math.cos(a),s=Math.sin(a);return Float32Array.of(c,0,-s,0,0,1,0,0,s,0,c,0,0,0,0,1)};
+  const rotX=a=>{const c=Math.cos(a),s=Math.sin(a);return Float32Array.of(1,0,0,0,0,c,s,0,0,-s,c,0,0,0,0,1)};
+  function showViewer(){
+    const sc=S.scan;
+    body('<canvas class="gl" width="540" height="405"></canvas>'+
+      '<div class="r55"><button data-a="m0">Textured</button><button data-a="m1">Normals</button><button data-a="m2">Depth</button><span class="k">Relief</span><input type="range" min="0.2" max="3" step="0.05" value="'+S.view.depth+'" data-a="depth" style="flex:1;min-width:80px"></div>'+
+      '<div class="r55"><button data-a="obj">Save .obj</button><button data-a="png">Save normal map</button><button data-a="again">Scan again</button></div>'+
+      (S.warn?'<div class="msg warn">'+esc(S.warn)+'</div>':'')+'<div class="k" style="margin-top:6px">Drag to rotate, scroll to zoom. Relative depth, one side only. Frontal relief looks best within about 40&deg; of straight on.</div>');
+    viewerButtons();const cv=$('#v55 canvas.gl');initGL(cv);
+    let drag=null;cv.onpointerdown=e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId);cv.style.cursor='grabbing'};
+    cv.onpointerup=()=>{drag=null;cv.style.cursor='grab'};
+    cv.onpointermove=e=>{if(!drag)return;S.view.yaw+=(e.clientX-drag[0])*.008;S.view.pitch=Math.max(-1.2,Math.min(1.2,S.view.pitch+(e.clientY-drag[1])*.008));drag=[e.clientX,e.clientY];render()};
+    cv.onwheel=e=>{e.preventDefault();S.view.zoom=Math.max(.4,Math.min(4,S.view.zoom*(e.deltaY>0?.92:1.08)));render()};
+    render();
+  }
+  function viewerButtons(){for(let i=0;i<3;i++){const b=$('#v55 [data-a=m'+i+']');if(b)b.className=S.view.mode===i?'on':''}}
+  function initGL(cv){
+    const gl=cv.getContext('webgl',{antialias:true,preserveDrawingBuffer:true})||cv.getContext('experimental-webgl',{preserveDrawingBuffer:true});if(!gl){S.gl=null;cv.outerHTML='<div class="msg warn">WebGL is not available here. You can still save the .obj.</div>';return}
+    const mk=(t,s)=>{const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);return x};
+    const pr=gl.createProgram();
+    gl.attachShader(pr,mk(gl.VERTEX_SHADER,'attribute vec3 p,n,c;uniform mat4 M,R;varying vec3 vn,vc;varying float vz;void main(){gl_Position=M*vec4(p,1.);vn=(R*vec4(n,0.)).xyz;vc=c;vz=p.z;}'));
+    gl.attachShader(pr,mk(gl.FRAGMENT_SHADER,'precision mediump float;varying vec3 vn,vc;varying float vz;uniform float mode,zr;void main(){vec3 n=normalize(vn);if(mode<.5){vec3 l=normalize(vec3(.35,.55,.75));float d=max(dot(n,l),0.);float rim=pow(1.-max(n.z,0.),2.)*.15;gl_FragColor=vec4(vc*(.22+.85*d)+rim+pow(max(dot(reflect(-l,n),vec3(0,0,1)),0.),24.)*.12,1.);}else if(mode<1.5){gl_FragColor=vec4(n*.5+.5,1.);}else{float t=clamp(.5+vz*zr,0.,1.);gl_FragColor=vec4(t,.35+.5*t*(1.-t)*2.,1.-t,1.);}}'));
+    gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))console.warn('Scanner shader',gl.getProgramInfoLog(pr));gl.useProgram(pr);
+    const sc=S.scan,{W,H,mask,h,nx,ny,nz,col}=sc,id=new Int32Array(W*H).fill(-1);let n=0;const vs=[];
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=y*W+x;if(!mask[i])continue;id[i]=n++;vs.push(x/W-.5,-(y/W-.5*H/W),h[i]/W,nx[i],-ny[i],nz[i],col[i*3],col[i*3+1],col[i*3+2])}
+    const ix=[];for(let y=0;y<H-1;y++)for(let x=0;x<W-1;x++){const a=id[y*W+x],b=id[y*W+x+1],c=id[(y+1)*W+x],d=id[(y+1)*W+x+1];if(a<0||b<0||c<0||d<0)continue;ix.push(a,c,b,b,c,d)}
+    const vb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vs),gl.STATIC_DRAW);
+    const ib=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(ix),gl.STATIC_DRAW);
+    for(const [nm,o] of [['p',0],['n',3],['c',6]]){const l=gl.getAttribLocation(pr,nm);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,3,gl.FLOAT,false,36,o*4)}
+    let lo=1e9,hi=-1e9;for(let i=0;i<W*H;i++)if(mask[i]){lo=Math.min(lo,h[i]/W);hi=Math.max(hi,h[i]/W)}
+    S.gl={gl,pr,count:ix.length,cv,span:Math.max(.02,hi-lo),loc:{M:gl.getUniformLocation(pr,'M'),R:gl.getUniformLocation(pr,'R'),mode:gl.getUniformLocation(pr,'mode'),zr:gl.getUniformLocation(pr,'zr')}};
+  }
+  function render(){
+    const G=S.gl;if(!G||!S.scan)return;const {gl,cv}=G,v=S.view;
+    gl.viewport(0,0,cv.width,cv.height);gl.clearColor(.02,.03,.06,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);
+    /* depth scale is applied to z only (normals stay as measured, so shading stays honest) */
+    const Rm=mul(rotX(v.pitch),rotY(v.yaw)),Sz=Float32Array.of(1,0,0,0,0,1,0,0,0,0,v.depth,0,0,0,0,1);
+    const M=mul(persp(.9,cv.width/cv.height,.05,10),mul(trans(0,0,-1.25/v.zoom),mul(Rm,Sz)));
+    gl.uniformMatrix4fv(G.loc.M,false,M);gl.uniformMatrix4fv(G.loc.R,false,Rm);gl.uniform1f(G.loc.mode,v.mode);gl.uniform1f(G.loc.zr,1/(G.span*v.depth));
+    gl.drawElements(gl.TRIANGLES,G.count,gl.UNSIGNED_SHORT,0);
+  }
+  /* ------------------------------------------------------------------ export ------------------------------------------------------------------ */
+  function dl(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},500)}
+  function saveOBJ(){if(!S.scan)return;dl('vision-scan.obj',new Blob([toOBJ(S.scan,S.view.depth)],{type:'text/plain'}));toast('Saved vision-scan.obj')}
+  function normalPNG(){const sc=S.scan,c=document.createElement('canvas');c.width=sc.W;c.height=sc.H;const x=c.getContext('2d'),im=x.createImageData(sc.W,sc.H);
+    for(let i=0;i<sc.W*sc.H;i++){const m=sc.mask[i];im.data[i*4]=m?(sc.nx[i]*.5+.5)*255:128;im.data[i*4+1]=m?(-sc.ny[i]*.5+.5)*255:128;im.data[i*4+2]=m?(sc.nz[i]*.5+.5)*255:255;im.data[i*4+3]=m?255:0}x.putImageData(im,0,0);return c}
+  function savePNG(){if(!S.scan)return;normalPNG().toBlob(b=>{dl('vision-normal-map.png',b);toast('Saved vision-normal-map.png')})}
+  /* ------------------------------------------------------------------ chat routes ------------------------------------------------------------------ */
+  if(typeof route==='function'){
+    const _route55=route;
+    route=async function(t){
+      const s=String(t).trim();
+      if(s.length<110&&/^(?:please\s+)?(?:vision[, ]+)?(?:(?:start|open|run|use)\s+(?:the\s+)?(?:3d|screen|screen-lit|photometric)\s*scan(?:ner)?|(?:3d\s*scan|scan)\s+(?:this|it|that|my face|my hand|my head|the object|this object|this coin|my [a-z ]{1,16})(?:\s+in\s+3d)?(?:\s+(?:with|using)\s+(?:the\s+|my\s+)?screen)?|(?:3d\s*scan|scan)\s+.{0,30}\s+(?:with|using)\s+(?:the\s+|my\s+)?(?:screen|webcam light)|screen scan(?:ner)?|3d scan)\b/i.test(s)&&!/\b(?:ar|room|world|ghost|sonar)\b/i.test(s)){
+        panel();home();botSay('The Screen Scanner is open. Dim the room, set your screen to full brightness, hold the object about 30 cm from the screen and press Start. Keep it perfectly still while the screen flashes.',{silent:true});return true}
+      return _route55(t);
+    };
+  }
+  window.V55={version:55,S,lightDirs,makeMask,solveNormals,integrate,process,toOBJ,scan,panel,home,showViewer,render,normalPNG};
+  console.log('PACK 55 loaded: Screen Scanner');
+})()}catch(e){console.error('PACK 55 failed:',e)}
+/* ================= END PACK 55 ================= */
+/* ================= PACK 56: Rewind — "what did they just say?" ================= */
+/* Paste anywhere after your other packs, before the closing script tag. Say "start rewind".                                   */
+/* VISION keeps the last 30–120 seconds of microphone audio in memory ONLY (a rolling buffer, 16 kHz mono). Old audio is       */
+/* overwritten continuously. Then, whenever you miss something, say "what did he just say?" or "rewind 30 seconds and          */
+/* translate it" and VISION transcribes / translates / explains / saves just that slice.                                       */
+/* • Nothing is written to disk and nothing is sent anywhere UNLESS you ask for a transcript, translation or explanation —     */
+/*   then only that one slice goes to Groq (whisper). "Save" downloads a WAV of only the slice you asked for.                  */
+/* • A red indicator shows while the mic is on. "Wipe" erases the buffer instantly. It switches itself off after 2 hours.      */
+/* • It can only replay what it was already listening to: turn it on BEFORE the moment you want to catch.                      */
+/* • Only record people where you may do so legally; some places require everyone's consent. That is your responsibility.      */
+try{(function(){
+  if(window.__pack56)return;window.__pack56=1;
+  const SR=16000,esc2=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+  /* ------------------------------------------------------------------ pure helpers (testable) ------------------------------------------------------------------ */
+  function createRing(seconds){
+    const cap=Math.round(seconds*SR),buf=new Float32Array(cap);let w=0,total=0;
+    return {cap,get total(){return total},get filled(){return Math.min(total,cap)},
+      write(x){for(let i=0;i<x.length;i++){buf[w]=x[i];w=(w+1)%cap}total+=x.length},
+      last(n){n=Math.min(Math.round(n),Math.min(total,cap));const o=new Float32Array(n);let r=(w-n+cap*2)%cap;for(let i=0;i<n;i++){o[i]=buf[r];r=(r+1)%cap}return o},
+      wipe(){buf.fill(0);w=0;total=0}};
+  }
+  function createDown(sr){const r=sr/SR;let ph=0,sum=0,n=0;return x=>{const out=[];for(let i=0;i<x.length;i++){sum+=x[i];n++;ph+=1;if(ph>=r){ph-=r;out.push(sum/n);sum=0;n=0}}return Float32Array.from(out)}}
+  function toWav(f32,sr){
+    sr=sr||SR;const n=f32.length,b=new ArrayBuffer(44+n*2),v=new DataView(b),W=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};
+    W(0,'RIFF');v.setUint32(4,36+n*2,true);W(8,'WAVE');W(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);W(36,'data');v.setUint32(40,n*2,true);
+    for(let i=0;i<n;i++){const s=Math.max(-1,Math.min(1,f32[i]));v.setInt16(44+i*2,s<0?s*32768:s*32767,true)}
+    return new Blob([b],{type:'audio/wav'});
+  }
+  /* loudness per second (RMS) and a crude speech/no-speech decision against an adaptive noise floor */
+  function secondsRms(f32){const n=Math.ceil(f32.length/SR),o=[];for(let s=0;s<n;s++){let a=0,c=0;for(let i=s*SR;i<Math.min(f32.length,(s+1)*SR);i++){a+=f32[i]*f32[i];c++}o.push(Math.sqrt(a/Math.max(1,c)))}return o}
+  function speechSeconds(f32){
+    const r=secondsRms(f32);if(!r.length)return {speech:0,total:0,floor:0};const s=r.slice().sort((a,b)=>a-b),floor=Math.max(.0015,s[Math.floor(s.length*.2)]||0),th=Math.max(.006,floor*2.8);
+    return {speech:r.filter(v=>v>th).length,total:r.length,floor,th,rms:r};
+  }
+  /* parse "last 30 seconds", "past minute", "rewind 45 secs" → seconds (default 20) */
+  function parseDuration(s,def,max){
+    let m=/(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m)\b/i.exec(s);
+    if(m){const v=parseFloat(m[1]);return Math.max(3,Math.min(max,/^m/i.test(m[2])?v*60:v))}
+    if(/\b(?:a|the|last|past)\s+minute\b/i.test(s))return Math.min(max,60);
+    if(/\bhalf (?:a )?minute\b/i.test(s))return Math.min(max,30);
+    return Math.min(max,def);
+  }
+  function classify(s){
+    if(/\b(?:save|download|keep|export)\b/i.test(s))return 'save';
+    if(/\btranslat/i.test(s))return 'translate';
+    if(/\b(?:explain|summari[sz]e|summary|gist|tl;?dr|what (?:is|was|were) (?:it|that|he|she|they) (?:about|talking about))\b/i.test(s))return 'explain';
+    return 'transcribe';
+  }
+
+  /* ------------------------------------------------------------------ state ------------------------------------------------------------------ */
+  const S={on:false,paused:false,seconds:60,ring:null,ctx:null,stream:null,proc:null,down:null,bins:[],acc:0,cnt:0,peak:0,since:0,timer:0,ui:0,busy:false,last:null,secLen:20};
+  const css=document.createElement('style');css.textContent=`
+  #v56{position:fixed;right:12px;bottom:12px;width:300px;z-index:9995;background:linear-gradient(160deg,#101a1a,#16202b);color:#e6fff6;border:1px solid #2b5a50;border-radius:14px;padding:10px;font:12px/1.45 system-ui,sans-serif;box-shadow:0 10px 40px #000a}
+  #v56 .h{display:flex;align-items:center;gap:8px;margin-bottom:6px}#v56 .h b{font-size:13px;flex:1}
+  #v56 .dot{width:9px;height:9px;border-radius:50%;background:#556;display:inline-block}#v56.on .dot{background:#ff3b3b;box-shadow:0 0 8px #f33;animation:v56p 1.4s infinite}#v56.paused .dot{background:#ffb347;animation:none;box-shadow:none}
+  @keyframes v56p{50%{opacity:.35}}
+  #v56 button{background:#1a3b36;color:#e6fff6;border:1px solid #348a76;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}#v56 button:hover{background:#235048}#v56 button:disabled{opacity:.45;cursor:default}
+  #v56 button,#v56 select{width:auto!important;display:inline-block!important;margin:0!important}
+  #v56 select{background:#1a3b36;color:#e6fff6;border:1px solid #348a76;border-radius:8px;padding:2px 4px;font-size:12px}
+  #v56 canvas{width:100%;height:42px;display:block;border-radius:8px;background:#0a1212;border:1px solid #1e4038}
+  #v56 .r56{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}#v56 .k{opacity:.7;font-size:11px}
+  #v56 .res{margin-top:6px;padding:7px 9px;border-radius:8px;background:#0b1616;border:1px solid #1e4038;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word}`;document.head.appendChild(css);
+  function panel(){
+    let p=$('#v56');if(p){p.style.display='block';return p}
+    p=document.createElement('div');p.id='v56';
+    p.innerHTML='<div class="h"><span class="dot"></span><b id="v56t">Rewind is off</b><button data-a="toggle">Turn on</button><button data-a="close">&times;</button></div>'+
+      '<canvas width="280" height="42"></canvas><div class="r56"><span class="k">Last</span><select id="v56len"><option>10</option><option selected>20</option><option>30</option><option>60</option><option>120</option></select><span class="k">s</span>'+
+      '<button data-a="transcribe">What was said</button><button data-a="translate">Translate</button><button data-a="explain">Explain</button><button data-a="save">Save WAV</button></div>'+
+      '<div class="r56"><span class="k">Memory</span><select id="v56mem"><option value="30">30 s</option><option value="60" selected>60 s</option><option value="120">120 s</option></select><button data-a="pause">Pause</button><button data-a="wipe">Wipe now</button></div>'+
+      '<div class="res" id="v56r" style="display:none"></div>'+
+      '<div class="k" style="margin-top:6px;opacity:.6;font-size:10.5px">Audio is held only in memory and overwritten continuously. A slice is sent to Groq only when you press a button above or ask. Alt+R = what was just said. Only record where you are allowed to.</div>';
+    document.body.appendChild(p);
+    p.addEventListener('click',e=>{const a=e.target.getAttribute&&e.target.getAttribute('data-a');if(!a)return;
+      if(a==='toggle')S.on?stop():start();else if(a==='close'){stop();p.style.display='none'}
+      else if(a==='pause')pause();else if(a==='wipe')wipe();else run(a,+$('#v56len').value)});
+    p.addEventListener('change',e=>{if(e.target.id==='v56mem'){S.seconds=+e.target.value;if(S.on){S.ring=createRing(S.seconds);S.bins=[];toast('Memory resized to '+S.seconds+' s (older audio erased).')}}});
+    return p;
+  }
+  function setTitle(){const p=$('#v56');if(!p)return;p.className=S.on?(S.paused?'paused':'on'):'';const t=$('#v56t');t.textContent=!S.on?'Rewind is off':S.paused?'Paused (not listening)':'Listening · holding '+Math.round(S.ring.filled/SR)+' of '+S.seconds+' s';p.querySelector('[data-a=toggle]').textContent=S.on?'Turn off':'Turn on';p.querySelector('[data-a=pause]').textContent=S.paused?'Resume':'Pause'}
+  function showRes(t){const r=$('#v56r');if(!r)return;r.style.display='block';r.textContent=t}
+  function draw(){
+    const p=$('#v56');if(!p)return;const cv=p.querySelector('canvas'),c=cv.getContext('2d'),w=cv.width,h=cv.height;c.clearRect(0,0,w,h);
+    const n=S.seconds,bw=w/n,b=S.bins;const sp=speechSeconds(Float32Array.from(b.flatMap(v=>[v]))),th=Math.max(.006,(sp.floor||.002)*2.8);
+    for(let i=0;i<b.length;i++){const v=b[i],x=w-(b.length-i)*bw,hh=Math.min(h-3,Math.sqrt(v)*h*1.6);c.fillStyle=v>th?'#4ff0c0':'#2a5a50';c.fillRect(x,h-hh-1,Math.max(1,bw-1),Math.max(1,hh))}
+    c.fillStyle='#ffffff55';c.font='9px system-ui';c.fillText('-'+n+'s',2,10);c.fillText('now',w-22,10);
+  }
+  /* ------------------------------------------------------------------ capture ------------------------------------------------------------------ */
+  async function start(){
+    if(S.on)return true;panel();
+    try{
+      if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('This browser has no microphone access.');
+      S.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:true,channelCount:1}});
+    }catch(e){botSay('I could not open the microphone ('+(e&&e.message||e)+'). Allow microphone access for this page and try again.',{silent:true});return false}
+    const AC=window.AudioContext||window.webkitAudioContext;S.ctx=new AC();if(S.ctx.state==='suspended')try{await S.ctx.resume()}catch(e){}
+    const src=S.ctx.createMediaStreamSource(S.stream),proc=S.ctx.createScriptProcessor(4096,1,1),mute=S.ctx.createGain();mute.gain.value=0;
+    S.ring=createRing(S.seconds);S.down=createDown(S.ctx.sampleRate);S.bins=[];S.acc=0;S.cnt=0;S.paused=false;
+    proc.onaudioprocess=e=>{
+      if(S.paused)return;const x=e.inputBuffer.getChannelData(0),d=S.down(x);S.ring.write(d);
+      for(let i=0;i<d.length;i++){S.acc+=d[i]*d[i];S.cnt++;if(S.cnt>=SR){S.bins.push(Math.sqrt(S.acc/S.cnt));if(S.bins.length>S.seconds)S.bins.shift();S.acc=0;S.cnt=0}}
+    };
+    src.connect(proc);proc.connect(mute);mute.connect(S.ctx.destination);S.proc=proc;S.src=src;S.on=true;S.since=Date.now();
+    S.ui=setInterval(()=>{setTitle();draw()},500);
+    S.timer=setTimeout(()=>{if(S.on){stop();toast('Rewind switched itself off after 2 hours.')}},2*3600e3);
+    setTitle();return true;
+  }
+  function stop(){
+    S.on=false;clearInterval(S.ui);clearTimeout(S.timer);
+    try{if(S.proc){S.proc.onaudioprocess=null;S.proc.disconnect()}if(S.src)S.src.disconnect()}catch(e){}
+    if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}
+    try{if(S.ctx)S.ctx.close()}catch(e){}S.ctx=null;if(S.ring)S.ring.wipe();S.bins=[];setTitle();draw();
+  }
+  function pause(){if(!S.on)return;S.paused=!S.paused;setTitle()}
+  function wipe(){if(S.ring)S.ring.wipe();S.bins=[];S.acc=0;S.cnt=0;setTitle();draw();showRes('Memory wiped. Nothing before this moment can be replayed.')}
+  window.addEventListener('pagehide',()=>{if(S.on)stop()});
+  /* ------------------------------------------------------------------ transcription ------------------------------------------------------------------ */
+  async function stt(f32,translate){
+    const key=store.get('groq');if(!key)throw new Error('Add your Groq API key in Settings first.');
+    const fd=new FormData();fd.append('file',toWav(f32,SR),'rewind.wav');fd.append('model',translate?'whisper-large-v3':'whisper-large-v3-turbo');fd.append('response_format','verbose_json');fd.append('temperature','0');
+    const r=await fetch('https://api.groq.com/openai/v1/audio/'+(translate?'translations':'transcriptions'),{method:'POST',headers:{Authorization:'Bearer '+key},body:fd});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(r.status===429?'Groq is rate-limiting me. Try again in a minute.':((j.error&&j.error.message)||('Transcription failed ('+r.status+')')));
+    const segs=(j.segments||[]).filter(s=>!(s.no_speech_prob>.6)&&!(s.avg_logprob<-1.3)&&String(s.text||'').trim());
+    return {text:segs.length?segs.map(s=>String(s.text).trim()).join(' '):(j.segments?'':String(j.text||'').trim()),language:j.language||''};
+  }
+  async function run(kind,secs){
+    if(!S.on||!S.ring)return 'Rewind is off. Say "start rewind" first: I can only replay audio I was already holding.';
+    if(S.busy)return 'Still working on the last one.';
+    const avail=S.ring.filled/SR;secs=Math.min(secs||S.secLen,S.seconds,avail);
+    if(secs<2)return 'I have only heard '+avail.toFixed(1)+' seconds so far. Give me a moment and ask again.';
+    const f=S.ring.last(secs*SR),sp=speechSeconds(f);
+    if(kind==='save'){const a=document.createElement('a');a.href=URL.createObjectURL(toWav(f,SR));a.download='rewind-last-'+Math.round(secs)+'s.wav';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},500);const m='Saved the last '+Math.round(secs)+' seconds as a WAV file (only that slice).';showRes(m);return m}
+    if(sp.speech<1){const m='I heard mostly silence in the last '+Math.round(secs)+' seconds, so I did not send anything for transcription.';showRes(m);return m}
+    S.busy=true;showRes('Listening back to the last '+Math.round(secs)+' seconds…');
+    try{
+      const t=await stt(f,kind==='translate');let out;
+      if(!t.text){out='I could not make out clear speech in the last '+Math.round(secs)+' seconds.'}
+      else if(kind==='explain'){
+        let s='';try{s=await groq([{role:'system',content:'The user missed part of a conversation and replayed the last seconds. Given this transcript, give a 1 to 3 sentence gist, then note anything they might need to act on or answer. Plain text, brief. If the transcript is too fragmentary to be sure, say so.'},{role:'user',content:t.text}],{temperature:.3,max:300})}catch(e){s='(Could not summarise: '+e.message+')'}
+        out='Last '+Math.round(secs)+' s'+(t.language?' ('+t.language+')':'')+': "'+t.text+'"\n\n'+s;
+      }else out='Last '+Math.round(secs)+' s'+(kind==='translate'?' translated to English':(t.language?' ('+t.language+')':''))+': "'+t.text+'"';
+      S.last={kind,secs,text:t.text,language:t.language};showRes(out);return out;
+    }catch(e){const m='Could not do that: '+(e&&e.message||e);showRes(m);return m}
+    finally{S.busy=false}
+  }
+  document.addEventListener('keydown',e=>{if(e.altKey&&!e.ctrlKey&&!e.metaKey&&(e.key==='r'||e.key==='R')&&S.on){e.preventDefault();run('transcribe',S.secLen).then(m=>botSay(m,{silent:true}))}});
+  /* ------------------------------------------------------------------ chat routes ------------------------------------------------------------------ */
+  if(typeof route==='function'){
+    const _route56=route;
+    route=async function(t){
+      const s=String(t).trim();
+      if(s.length<140){
+        if(/^(?:please\s+)?(?:vision[, ]+)?(?:(?:start|turn on|enable|activate|begin)\s+(?:the\s+)?(?:rewind|instant replay|audio replay|time ?machine)(?: mode)?|rewind on)$/i.test(s)){const ok=await start();if(ok)botSay('Rewind is on. I am holding the last '+S.seconds+' seconds of sound in memory only (shown by the red dot). Say "what did they just say?" or "rewind 30 seconds and translate it" any time. Audio leaves your device only when you ask me to transcribe a slice.',{silent:true});return true}
+        if(/^(?:please\s+)?(?:stop|turn off|disable|end)\s+(?:the\s+)?(?:rewind|instant replay|audio replay)$|^rewind off$/i.test(s)){stop();botSay('Rewind is off. The buffer was erased and the microphone released.',{silent:true});return true}
+        if(/^(?:please\s+)?(?:wipe|clear|erase|forget|delete)\s+(?:the\s+)?(?:rewind|(?:what you (?:just )?heard)|(?:last|past)\s+(?:\w+\s+)?(?:minutes?|seconds?|audio)|buffer)/i.test(s)){wipe();botSay('Wiped. Nothing before this moment can be replayed.',{silent:true});return true}
+        if(/^(?:please\s+)?(?:pause|resume)\s+(?:the\s+)?rewind$/i.test(s)){if(S.on)pause();botSay(S.paused?'Paused. I am not listening.':'Resumed.',{silent:true});return true}
+        const explicit=/\brewind\b/i.test(s)&&/\b(?:\d+\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?)|last|past|that|it|(?:a|the)\s+minute|half)\b/i.test(s)&&!/\b(?:rewind (?:the )?(?:video|song|music|audio file|movie|clip|tape))\b/i.test(s);
+        const just=/\bwhat (?:did|was|were|is|are)\s+(?:he|she|they|that|it|you|i|we|someone|everyone|the [a-z]+)\s+(?:just\s+)?(?:say|said|saying|talk(?:ing)? about)\b|\b(?:what (?:did|was)|say|repeat)\s+that\s*(?:again)?\b.*\bjust\b|\b(?:translate|explain|summari[sz]e)\s+(?:what (?:he|she|they|that|it|(?:the )?[a-z]+) (?:just\s+)?(?:said|says|is saying)|that|the last (?:\d+|few)\s*\w*)\b/i.test(s);
+        const live=S.on&&/^(?:please\s+)?(?:what was that(?: again)?|say that again|repeat that|what did (?:i|you|they|he|she) (?:just )?(?:say|hear)|(?:save|download|transcribe|translate|explain|summari[sz]e)\s+(?:the\s+)?(?:last|past)\s+(?:\d+\s*)?(?:few\s+)?(?:seconds?|secs?|minutes?|mins?|minute)\b.*)[?.!]*$/i.test(s);
+        if(explicit||just||live){
+          if(!S.on){if(just||explicit){botSay('Rewind is not on, so I have nothing to replay. I can only catch what I was already listening to. Say "start rewind" now and I will be ready next time.',{silent:true});return true}}
+          const secs=parseDuration(s,S.secLen,S.seconds),kind=classify(s);panel();const m=await run(kind,secs);botSay(m,{silent:true});return true;
+        }
+      }
+      return _route56(t);
+    };
+  }
+  window.V56={version:56,S,createRing,createDown,toWav,speechSeconds,secondsRms,parseDuration,classify,start,stop,pause,wipe,run,stt,panel};
+  console.log('PACK 56 loaded: Rewind');
+})()}catch(e){console.error('PACK 56 failed:',e)}
+/* ================= END PACK 56 ================= */ 
 </script>
 </body>
 </html>
