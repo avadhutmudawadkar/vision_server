@@ -16160,7 +16160,7 @@ try{(function(){
   });
   function EXT(cmd,args,ms){
     return new Promise((res,rej)=>{
-      const id=++mid,to=setTimeout(()=>{PEND.delete(id);rej(new Error('The Ghost Hands extension did not answer. Is it installed, and is this page allowed in its popup?'))},ms||20000);
+      const id=++mid,to=setTimeout(()=>{PEND.delete(id);rej(new Error('The VISION extension did not answer. Is it installed, and is this page allowed in its popup?'))},ms||20000);
       PEND.set(id,{res,rej,to});
       window.postMessage({ghPage:true,id,code:store.get('gh_code',''),cmd,args:args||{}},location.origin);
     });
@@ -16429,7 +16429,7 @@ Rules: one action per turn. Never type passwords, card numbers or one-time codes
       +'<label style="font-size:12px"><input type="checkbox" data-r="shots"> screenshots</label><button data-a="arm">Arm</button><button data-a="hands">Start hand control</button><button data-a="probe">Re-check</button></div>'
       +'<details data-r="setup"><summary>Setup and connections</summary>'
       +'<ol><li>Chrome: open <code class="c">chrome://extensions</code>, switch on Developer mode, press <b>Load unpacked</b>, choose the <code class="c">ghost-hands/extension</code> folder (it shows under “Linux files” on a Chromebook).</li>'
-      +'<li>Hands: in the Linux terminal run <code class="c">cd ghost-hands/extension &amp;&amp; bash setup.sh</code>, reload the extension, then press the extension icon → <b>Allow camera</b>.</li>'
+      +'<li>Hands: click the VISION extension icon → <b>Set up hand tracking</b> (one click, choose the extension folder), reload the extension, then <b>Allow camera</b>.</li>'
       +'<li>Pair: the extension icon shows a 6-digit code. Enter it here: <span class="row"><input class="in" data-r="code" placeholder="123456" inputmode="numeric" maxlength="6" style="max-width:110px"><button data-a="pair">Pair</button></span></li>'
       +'<li>Linux apps (optional): <code class="c">sudo apt install xdotool scrot wmctrl xclip imagemagick</code> then <code class="c">python3 ghost_helper.py --allow-shell</code>. Paste its address and token: <span class="row"><input class="in" data-r="hurl" placeholder="http://localhost:8765"><input class="in" data-r="htok" placeholder="token"><button data-a="hconn">Connect</button></span></li></ol>'
       +'<div style="opacity:.8">Safety: nothing happens until armed (auto-disarms after 10 minutes). Red STOP button, Esc twice, Alt+Shift+X, or two open palms stop everything. Passwords and card fields are never typed.</div></details></div>');
@@ -19814,7 +19814,209 @@ try{(function(){
   window.V56={version:56,S,createRing,createDown,toWav,speechSeconds,secondsRms,parseDuration,classify,start,stop,pause,wipe,run,stt,panel};
   console.log('PACK 56 loaded: Rewind');
 })()}catch(e){console.error('PACK 56 failed:',e)}
-/* ================= END PACK 56 ================= */                                                              
+/* ================= END PACK 56 ================= */
+/* ================= PACK 57: Browser Link — VISION ⇄ the VISION extension ================= */
+/* Paste LAST (after all other packs, including pack 46), before the closing script tag. Needs the VISION extension (vision-extension folder). */
+/*  • VISION drives your browser by chat: "next tab", "scroll down", "open youtube", "summarize this page", "list my tabs",            */
+/*    "browser find the pricing tab and bookmark it" (free-form requests are planned by the AI into safe, whitelisted actions).      */
+/*    For long multi-step jobs (fill a form, shop, operate pages) use the Ghost Hands agent: "ghost open youtube and search lo-fi".   */
+/*  • You can talk to VISION from ANY tab: Alt+Shift+V (command bar), right-click → "Ask VISION about this page / selection", or say  */
+/*    "Vision, ..." on the voice page (toolbar popup → Voice assistant).                                                              */
+/* Pairing is shared with Ghost Hands: pair once (say "pair 123456" with the code from the extension popup) and both work.           */
+/* Safety: closing tabs, clicking page buttons, incognito and screenshots always ask you first, and are refused when the request     */
+/* came by voice or from another tab.                                                                                                 */
+try{(function(){
+  if(window.__pack57)return;window.__pack57=1;
+  const S={linked:false,allow:true,ext:false,pend:new Map(),seq:0,remote:false,lastErr:''};
+  const tok=()=>{try{return store.get('gh_code','')||''}catch(e){return ''}};   /* same pairing code as Ghost Hands */
+  const post=m=>window.postMessage(Object.assign({vxPage:true},m),location.origin);
+  function rpc(kind,data,ms){return new Promise(res=>{const id='p'+(++S.seq),t=setTimeout(()=>{S.pend.delete(id);res({ok:false,err:'The VISION extension did not answer. Install/enable it, then reload this page.',timeout:true})},ms||15000);S.pend.set(id,r=>{clearTimeout(t);res(r)});post(Object.assign({kind,id},data))})}
+  const call=(action,args)=>rpc('call',{token:tok(),action,args:args||{}},25000);
+  async function hello(){
+    if(!tok()){S.linked=false;return {ok:false,err:'not paired'}}
+    const r=await rpc('hello',{token:tok()},4000);if(!r.timeout)S.ext=true;
+    S.linked=!!(r.ok&&r.res&&r.res.linked);S.allow=!(r.res&&r.res.allow===false);if(r.res&&r.res.err)S.lastErr=r.res.err;return r;
+  }
+  window.addEventListener('message',e=>{
+    if(e.source!==window||!e.data||e.data.vxExt!==true)return;const d=e.data;
+    if(d.id&&S.pend.has(d.id)){const f=S.pend.get(d.id);S.pend.delete(d.id);f(d);return}
+    if(d.event){if(d.event.t==='ack-ready'){S.ext=true}else if(d.event.t==='bridge-ready'){S.ext=true;hello();post({kind:'ready'})}else if(d.event.t==='ask')onAsk(d.event)}
+  });
+  /* ------------------------------------------------------------------ helpers ------------------------------------------------------------------ */
+  const dom=u=>{try{return new URL(u).hostname.replace(/^www\./,'')}catch(e){return String(u||'').slice(0,40)}};
+  function confirmCard(msg){
+    return new Promise(res=>{
+      if(document.hidden||S.remote){res(false);return}
+      let c=document.getElementById('v57c');if(c)c.remove();c=document.createElement('div');c.id='v57c';
+      c.style.cssText='position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:99998;background:#101a3a;color:#e8ecff;border:1px solid #5a6ad0;border-radius:14px;padding:12px 14px;max-width:min(92vw,460px);font:13px/1.45 system-ui;box-shadow:0 12px 40px #000c';
+      c.innerHTML='<div style="margin-bottom:8px"></div><div style="display:flex;gap:8px;justify-content:flex-end"><button data-r="0" style="background:#2a3358;color:#fff;border:0;border-radius:99px;padding:6px 14px;cursor:pointer">Cancel</button><button data-r="1" style="background:#4a45d6;color:#fff;border:0;border-radius:99px;padding:6px 14px;cursor:pointer">Do it</button></div>';
+      c.firstChild.textContent=msg;document.body.appendChild(c);
+      const done=v=>{clearTimeout(t);c.remove();res(v)},t=setTimeout(()=>done(false),30000);
+      c.onclick=e=>{const r=e.target.getAttribute&&e.target.getAttribute('data-r');if(r!=null)done(r==='1')};
+    });
+  }
+  const DESTR={close_tab:'Close the tab you were just on',close_all_tabs:'Close ALL tabs in this window (VISION, the voice page and pinned tabs stay)',click:'Click a button/link on your page',incognito:'Open an incognito window',screenshot:'Take a screenshot of your current tab and send it to the AI to describe'};
+  const fmtTabs=r=>{const t=r||[];return t.length?'You have '+t.length+' tab'+(t.length>1?'s':'')+' open:\n'+t.slice(0,12).map((x,i)=>(i+1)+'. '+(x.title||dom(x.url)).slice(0,70)+' ('+dom(x.url)+')'+(x.active?' ← active':'')).join('\n')+(t.length>12?'\n…and '+(t.length-12)+' more.':''):'No tabs found.'};
+  /* ------------------------------------------------------------------ actions ------------------------------------------------------------------ */
+  async function readTab(kind){const r=await call(kind==='selection'?'selection':'read_page',{max:6000});if(!r.ok)throw new Error(r.err||'Could not read the tab.');return r.res}
+  async function summarize(){
+    const p=await readTab('page');if(!p.text||p.text.trim().length<40)return 'There is not much readable text on that page.';
+    return await groq([{role:'system',content:'Summarise this web page for a busy reader: 1 line on what it is, then 3 to 5 short bullets with the key facts. Plain text. If it is mostly navigation or empty, say so.'},{role:'user',content:'Title: '+p.title+'\nURL: '+p.url+'\n\n'+p.text}],{temperature:.3,max:500});
+  }
+  async function askPage(q,kind){
+    const p=await readTab(kind||'page');if(!p.text||!p.text.trim())return kind==='selection'?'Nothing is selected on that tab.':'I could not read any text there.';
+    return await groq([{role:'system',content:'Answer using ONLY the provided '+(kind==='selection'?'selected text':'web page text')+'. If it does not contain the answer, say so. Be concise.'},{role:'user',content:'Source: '+p.title+' ('+p.url+')\n---\n'+p.text+'\n---\nRequest: '+q}],{temperature:.3,max:700});
+  }
+  async function look(){
+    const r=await call('screenshot');if(!r.ok)throw new Error(r.err||'Could not capture the tab.');
+    return await groq([{role:'user',content:[{type:'text',text:'Describe what is on this browser tab briefly and point out anything the user may need to act on. Do not read out passwords or personal numbers.'},{type:'image_url',image_url:{url:r.res.dataUrl}}]}],{model:CFG.visionModel,temperature:.3,max:500});
+  }
+  function fmt(action,res,args){
+    switch(action){
+      case 'list_tabs':return fmtTabs(res);
+      case 'open_url':return 'Opened '+dom(res&&res.opened)+'.';
+      case 'search':return 'Searching Google for "'+(res&&res.searched)+'".';
+      case 'new_tab':return 'Opened a new tab.';case 'new_window':return 'Opened a new window.';case 'incognito':return 'Opened an incognito window.';
+      case 'close_tab':return 'Closed "'+((res&&res.closed)||'the tab')+'".';
+      case 'close_all_tabs':return 'Closed '+(res&&res.closed||0)+' tab(s).';
+      case 'next_tab':case 'prev_tab':case 'switch_tab':return 'Switched to "'+((res&&res.switched)||'the tab')+'".';
+      case 'reload':return 'Reloaded.';case 'back':return 'Went back.';case 'forward':return 'Went forward.';
+      case 'mute':return 'Tab muted.';case 'unmute':return 'Tab unmuted.';case 'bookmark':return 'Bookmarked "'+((res&&res.bookmarked)||'the page')+'".';
+      case 'open_downloads':return 'Opened your downloads.';case 'open_history':return 'Opened your history.';
+      case 'scroll':return 'Scrolled.';case 'click':return 'Clicked "'+((res&&res.label)||args.text)+'".';
+      case 'find':return res&&res.found?'Found "'+args.text+'" on the page.':'I could not find "'+args.text+'" on the page.';
+      case 'volume':return res&&res.media?'Volume changed.':'No video or audio on that page to change.';
+      case 'active_tab':return res?'You are on "'+res.title+'" ('+dom(res.url)+').':'No active tab.';
+      default:return 'Done.';
+    }
+  }
+  /* run one operation; ops are {action,args} or {internal:'summarize'|'askpage'|'asksel'|'look',q} */
+  async function doOp(op){
+    const key=op.internal==='look'?'screenshot':op.action;
+    if(DESTR[key]){
+      if(S.remote||document.hidden)return '⚠ I did not do that ('+DESTR[key].toLowerCase()+') because it needs your OK, and this request did not come from the VISION screen. Ask me again here in VISION.';
+      if(!(await confirmCard(DESTR[key]+(op.args&&op.args.text?': "'+op.args.text+'"':'')+'?')))return 'Cancelled.';
+    }
+    if(op.internal==='summarize')return await summarize();
+    if(op.internal==='askpage')return await askPage(op.q,'page');
+    if(op.internal==='asksel')return await askPage(op.q||'Explain this.','selection');
+    if(op.internal==='look')return await look();
+    const r=await call(op.action,op.args);if(!r.ok)return '⚠ '+(r.err||'That did not work.');return fmt(op.action,r.res,op.args||{});
+  }
+  /* ------------------------------------------------------------------ phrase table ------------------------------------------------------------------ */
+  const SITES='youtube|gmail|google|facebook|instagram|whatsapp|amazon|netflix|github|twitter|reddit|drive|maps|calendar|spotify|linkedin|wikipedia|chatgpt|docs|sheets|slides|meet';
+  /* [regex, needsBrowserPrefix, builder(match) → op] */
+  const PAT=[
+    [/^(?:next|switch to the next) tab$/i,0,()=>({action:'next_tab'})],
+    [/^(?:previous|prev|last) tab$|^(?:go|switch) to the previous tab$/i,0,()=>({action:'prev_tab'})],
+    [/^(?:close|shut)\s+(?:this|the current|my current)\s+tab$|^close tab$/i,0,()=>({action:'close_tab'})],
+    [/^close all (?:the |my |other )?tabs$/i,0,()=>({action:'close_all_tabs'})],
+    [/^(?:open\s+)?(?:a\s+)?new tab$/i,0,()=>({action:'new_tab'})],
+    [/^(?:open\s+)?(?:a\s+)?new window$/i,0,()=>({action:'new_window'})],
+    [/^(?:open\s+)?(?:an?\s+)?(?:incognito|private)\s+(?:window|tab)$/i,0,()=>({action:'incognito'})],
+    [/^(?:reload|refresh)\s+(?:this |the )?(?:page|tab)$/i,0,()=>({action:'reload'})],
+    [/^go back(?: a page)?$/i,0,()=>({action:'back'})],[/^go forward(?: a page)?$/i,0,()=>({action:'forward'})],
+    [/^scroll\s+(down|up)(?:\s+(?:a bit|a little|the page|more))?$/i,0,m=>({action:'scroll',args:{dir:m[1].toLowerCase()}})],
+    [/^scroll\s+to\s+(?:the\s+)?(top|bottom)(?:\s+of\s+the\s+page)?$|^go to the (top|bottom) of the page$/i,0,m=>({action:'scroll',args:{dir:(m[1]||m[2]).toLowerCase()}})],
+    [/^(mute|unmute)\s+(?:this\s+|the\s+current\s+)?tab$/i,0,m=>({action:m[1].toLowerCase()})],
+    [/^(?:turn\s+)?(?:the\s+)?volume\s+(up|down|max)$|^max(?:imum)? volume$/i,0,m=>({action:'volume',args:{op:(m[1]||'max').toLowerCase()}})],
+    [/^set\s+(?:the\s+)?volume\s+to\s+(\d{1,3})\s*(?:%|percent)?$/i,0,m=>({action:'volume',args:{op:'set',level:+m[1]}})],
+    [/^bookmark\s+(?:this|this page|the page)$/i,0,()=>({action:'bookmark'})],
+    [/^(?:what|which)\s+tabs\s+(?:do i have open|are open|are there)\??$|^list\s+(?:my\s+|all\s+)?tabs$|^show\s+(?:me\s+)?my\s+tabs$/i,0,()=>({action:'list_tabs'})],
+    [/^(?:what(?:'s| is)|which)\s+(?:my\s+)?(?:current|active)\s+tab\??$/i,0,()=>({action:'active_tab'})],
+    [/^(?:summari[sz]e|tl;?dr)\s+(?:this|the current)\s+(?:web\s*)?(?:page|tab|article|site)$|^what(?:'s| is)\s+this\s+(?:web\s*)?(?:page|tab|article)\s+about\??$/i,0,()=>({internal:'summarize'})],
+    [/^(explain|translate|define|summari[sz]e)\s+(?:my\s+|the\s+)?(?:selected|highlighted)\s+(?:text|selection|part)$/i,0,m=>({internal:'asksel',q:m[1][0].toUpperCase()+m[1].slice(1)+' the selected text.'})],
+    [/^(?:look at|describe|what(?:'s| is) on)\s+(?:my\s+)?(?:current\s+|this\s+)?tab\??$/i,0,()=>({internal:'look'})],
+    [/^switch to\s+(.+?)\s+tab$/i,0,m=>({action:'switch_tab',args:{q:m[1]}})],
+    [/^find\s+(.+?)\s+on\s+(?:the\s+|this\s+)?page$/i,0,m=>({action:'find',args:{text:m[1]}})],
+    [/^click\s+(?:on\s+)?(?:the\s+)?(.+?)\s+on\s+(?:the\s+|this\s+)?page$/i,0,m=>({action:'click',args:{text:m[1]}})],
+    [new RegExp('^open\\s+('+SITES+')(?:\\s+(?:in\\s+)?(?:a\\s+)?(?:new\\s+)?tab)?$','i'),0,m=>({action:'open_url',args:{target:m[1].toLowerCase()}})],
+    [/^open\s+(\S+\.\S+)\s+in\s+(?:a\s+)?new\s+tab$/i,0,m=>({action:'open_url',args:{target:m[1]}})],
+    /* only with "browser" in front, so they never collide with VISION's own commands */
+    [/^open\s+(?:my\s+)?downloads$/i,1,()=>({action:'open_downloads'})],[/^open\s+(?:my\s+)?history$/i,1,()=>({action:'open_history'})],
+    [/^click\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+(?:button|link))?$/i,1,m=>({action:'click',args:{text:m[1]}})],
+    [/^search\s+(?:google\s+)?for\s+(.+)$/i,1,m=>({action:'search',args:{q:m[1]}})],
+    [/^open\s+(.+)$/i,1,m=>({action:'open_url',args:{target:m[1]}})],
+    [/^close\s+(?:the\s+)?tab$/i,1,()=>({action:'close_tab'})],
+    [/^(?:read|what does)\s+(?:this\s+)?page(?:\s+say)?$/i,1,()=>({internal:'summarize'})]
+  ];
+  /* ------------------------------------------------------------------ free-form planner ------------------------------------------------------------------ */
+  const ALLOWED={list_tabs:'',active_tab:'',open_url:'{target: site name like "youtube" or a URL}',search:'{q}',new_tab:'',new_window:'',incognito:'',close_tab:'',close_all_tabs:'',next_tab:'',prev_tab:'',switch_tab:'{q: words from the tab title or URL}',reload:'',back:'',forward:'',mute:'',unmute:'',bookmark:'',open_downloads:'',open_history:'',scroll:'{dir:"down"|"up"|"top"|"bottom"}',click:'{text: visible text of a button or link}',find:'{text}',volume:'{op:"up"|"down"|"max"|"set", level:0-100}',summarize_page:'',ask_page:'{q: question about the current page}',ask_selection:'{q}'};
+  async function plan(text){
+    const t=await call('list_tabs');const tabs=t.ok?(t.res||[]).slice(0,25).map(x=>x.id+': '+(x.title||'').slice(0,50)+' ['+dom(x.url)+']'+(x.active?' (active)':'')).join('\n'):'(unknown)';
+    const raw=await groq([{role:'system',content:'You turn a request into browser actions. Reply with ONLY JSON: {"say":"one short sentence","actions":[{"action":"name","args":{}}],"chat":false}. At most 5 actions, in order. Allowed actions and args:\n'+Object.entries(ALLOWED).map(([k,v])=>'- '+k+(v?' '+v:'')).join('\n')+'\nUse open_url for any website, search for web searches. If the request is NOT about controlling the browser (a question, chat, anything else) return {"say":"","actions":[],"chat":true}. Never invent actions.'},{role:'user',content:'Open tabs:\n'+tabs+'\n\nRequest: '+text}],{temperature:.1,max:500});
+    const a=raw.indexOf('{'),b=raw.lastIndexOf('}');if(a<0||b<a)return {chat:true,actions:[]};
+    let j;try{j=JSON.parse(raw.slice(a,b+1))}catch(e){return {chat:true,actions:[]}}
+    const acts=(Array.isArray(j.actions)?j.actions:[]).filter(x=>x&&ALLOWED.hasOwnProperty(x.action)).slice(0,5).map(x=>({action:String(x.action),args:(x.args&&typeof x.args==='object')?x.args:{}}));
+    return {say:String(j.say||'').slice(0,200),actions:acts,chat:!!j.chat||!acts.length};
+  }
+  function toOp(x){
+    if(x.action==='summarize_page')return {internal:'summarize'};if(x.action==='ask_page')return {internal:'askpage',q:String(x.args.q||'Summarise this page.')};if(x.action==='ask_selection')return {internal:'asksel',q:String(x.args.q||'Explain this.')};
+    if(x.action==='switch_tab'&&x.args.q==null&&x.args.text!=null)x.args.q=x.args.text;
+    return {action:x.action,args:x.args};
+  }
+  async function runPlan(text){
+    const p=await plan(text);if(p.chat)return null;const out=[];
+    for(const x of p.actions){try{out.push(await doOp(toOp(x)))}catch(e){out.push('⚠ '+(e.message||e))}}
+    return (p.say&&out.every(o=>!/^⚠/.test(o))&&out.length>1?p.say+'\n':'')+out.join('\n');
+  }
+  /* ------------------------------------------------------------------ requests that arrive FROM the extension ------------------------------------------------------------------ */
+  async function waitIdle(){const t0=Date.now();while(typeof busy!=='undefined'&&busy&&Date.now()-t0<25000)await new Promise(r=>setTimeout(r,300))}
+  async function runChat(text){
+    const old=store.get('speak','0');store.set('speak','0');const n=log.children.length,box=$('#msg');box.value=text;
+    try{await send()}finally{store.set('speak',old)}
+    const t=[...log.children].slice(n).filter(d=>d.classList.contains('bot')&&!d.classList.contains('typing')).map(d=>d.innerText.trim()).filter(Boolean).join('\n\n');
+    return t||'Done. Open the VISION tab to see the result.';
+  }
+  async function onAsk(ev){
+    let text='',ok=true,err='';
+    S.remote=true;
+    try{
+      await waitIdle();
+      if(ev.ctx&&ev.ctx.text){
+        addMsg('user',esc('[from your browser: '+(ev.ctx.kind==='selection'?'selection':'page "'+(ev.ctx.title||'').slice(0,50)+'"')+'] '+ev.text));
+        text=await groq([{role:'system',content:'The user is looking at a web page or has selected text and asks for help. Use ONLY the provided text. If it is not enough, say so. Be concise.'},{role:'user',content:'Source: '+(ev.ctx.title||'')+' ('+(ev.ctx.url||'')+')\n---\n'+ev.ctx.text+'\n---\nRequest: '+ev.text}],{temperature:.3,max:900});
+        botSay(text,{silent:true});
+      }else text=await runChat(ev.text);
+    }catch(e){ok=false;err=e&&e.message||String(e)}
+    finally{S.remote=false}
+    post({kind:'reply',id:ev.id,ok,text,err});
+  }
+  /* ------------------------------------------------------------------ chat routes ------------------------------------------------------------------ */
+  const _route57=route;
+  route=async function(t){
+    const s=String(t).trim();
+    if(s.length>260)return _route57(t);
+    let m;
+    if(/^(?:is\s+)?(?:the\s+)?(?:browser|extension)\s+(?:link\s+)?(?:status|connected\??|linked\??|working\??)$/i.test(s)||/^is (?:the )?(?:browser|extension) (?:connected|linked|working|paired)\??$/i.test(s)){
+      await hello();const t=S.linked?await call('list_tabs'):null;
+      botSay(S.linked?'The VISION extension is paired'+(S.allow?'':', but browser control is switched off in the voice page settings')+'. '+(t&&t.ok?(t.res||[]).length+' tabs open.':''):(!tok()?'Not paired yet. Open the VISION extension popup, copy the 6-digit code and say "pair 123456".':(S.ext?'The extension is installed but the code was not accepted. Check the code in the extension popup.':'I cannot see the VISION extension. Install it and reload this page.')),{silent:true});return true;
+    }
+    let body=s,prefixed=false;
+    if((m=/^(?:in\s+)?(?:my\s+)?browser[,:]?\s+(.+)$/i.exec(s))){body=m[1].trim().replace(/[.!?]+$/,'');prefixed=true}
+    else body=s.replace(/[.!?]+$/,'');
+    if(!prefixed&&!S.linked)return _route57(t);
+    for(const [re,needP,build] of PAT){
+      if(needP&&!prefixed)continue;const mm=re.exec(body);if(!mm)continue;
+      if(!S.linked){botSay('The VISION extension is not paired yet. Open its popup, copy the 6-digit code and say "pair 123456" here.',{silent:true});return true}
+      if(!S.allow){botSay('Browser control is switched off in the voice page settings.',{silent:true});return true}
+      let out;try{out=await doOp(build(mm))}catch(e){out='⚠ '+(e.message||e)}
+      botSay(out);return true;
+    }
+    if(prefixed){
+      if(!S.linked){botSay('The VISION extension is not paired yet. Open its popup, copy the 6-digit code and say "pair 123456" here.',{silent:true});return true}
+      if(!S.allow){botSay('Browser control is switched off in the voice page settings.',{silent:true});return true}
+      let out=null;try{out=await runPlan(body)}catch(e){out='⚠ '+(e.message||e)}
+      if(out!=null){botSay(out);return true}
+      return _route57(t);
+    }
+    return _route57(t);
+  };
+  window.V57={version:57,S,PAT,hello,call,doOp,plan,runPlan,onAsk,runChat,summarize,confirmCard,fmt};
+  setTimeout(()=>{post({kind:'ready'});hello()},600);
+  console.log('PACK 57 loaded: Browser Link');
+})()}catch(e){console.error('PACK 57 failed:',e)}
+/* ================= END PACK 57 ================= */     
 </script>
 </body>
 </html>
